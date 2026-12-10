@@ -21,6 +21,8 @@ Examples: `THE-10 regen-bug`, `THE-10 regen-bug in ~/aiprojects/Adapt.ai`.
 Runs Stage 0 (claim) + the 9 core stages, including the Gate-A.5 change-manifest gate, Gate-A.7 design-review gate, and Stage 5.5/5.6/5.7/5.8 quality gates, + Stage 10 (completion):
 **work claim → brainstorm → spec → evals → change-manifest → design-review → worktree implementation → tests → E2E/VISUAL verification → simplify → targeted verification rerun → sandbox-install verify → cross-family review → PR → merge/deploy → publish/broadcast/ensure → completion**
 
+Every stage whose outcome depends on WHICH tool ran must record that tool in its own receipt, at the time it runs. Stage 5.6 has three possible simplifiers and Stage 6 can lose a judge family, so both name what they used; Stage 3.5 has no alternative grader, but still records `grader` and its case counts, because a count is the difference between a pass and a pass-over-nothing — and because a stage that records nothing cannot later be shown to have run. A receipt that reads the same whichever tool ran is not reporting, it is reassuring.
+
 ---
 
 ## Cost routing
@@ -249,7 +251,115 @@ Claude does not implement.
 
 **Fires ONLY when the target is a plugin or a skill** (new or improved SKILL.md, a co-dialectic/career-intelligence/xos plugin skill, etc.). For plain code/bug/config work, skip to Stage 4.
 
-A skill that isn't proven to beat baseline is unshipped quality. Run the **skill-creator eval loop via a Claude AGENT TEAM** (this work is inherently parallel — that is the point):
+A skill that isn't proven to beat baseline is unshipped quality. **Two mechanisms, both required, because they answer different questions.**
+
+### 3.5a — `claude plugin eval` (the official grader; run FIRST)
+
+Claude Code ships a plugin evaluator and we were not using it. Verified 2026-12-10:
+
+```
+$ claude plugin eval --help
+  eval [target]   Run eval cases (<eval dir>/**/case.yaml or prompt.md +
+                  graders/*.md; the eval dir is evals/ unless --eval-dir or the
+                  manifest says otherwise) against a plugin and report scored
+                  results. Target is a path, a plugin name, or plugin@marketplace.
+```
+
+At that date, `evals/` directories across our repos: prompt-engineering-in-action **0**, xos **0**, career-intelligence-engine **0**, agent-marketplace **0**. No manifest declared an eval dir. Every plugin we ship has been evaluated only by bespoke per-ticket loops that leave nothing behind.
+
+So a plugin or skill change lands `evals/<case>/case.yaml` (or `prompt.md` + `graders/*.md`) **committed in the repo**. The official format's value is PERSISTENCE: a per-ticket agent-team comparison evaporates when the ticket closes, which is why months of skill work produced zero regression coverage. Tracked in XOS-459.
+
+**At 3.5 the cases must FAIL. That is the whole point of running them here.**
+
+Two jury passes over this stage killed two different versions of one mistake, and the second was mine twice over:
+
+- v1 said `claude plugin eval <plugin>@<marketplace>` — which resolves to the **published** plugin, so it would score the already-shipped version and report green while the branch went unevaluated.
+- v2 "fixed" that by targeting the worktree path. Same bug in a new costume: **at Stage 3.5 nothing has been built yet**, so the worktree still holds the OLD plugin. It would score the old code again, and report green again.
+
+There is no way to score a candidate that does not exist. So invert the assertion — this is red-green from Stage 5's TDD discipline, applied to evals:
+
+```
+# BEFORE the build. Cases must FAIL against the unmodified plugin.
+claude plugin eval ./plugins/<scope>/<plugin> --eval-dir ./plugins/<scope>/<plugin>/evals
+```
+
+| at | expected | meaning |
+| -- | -- | -- |
+| **3.5a** (pre-build) | **RED** | the cases discriminate — they detect the absence of the thing being built |
+| **5.7** (post-build) | **GREEN** | the implementation satisfies them |
+
+**RED applies to the NEW cases only. The existing suite must stay GREEN.** A jury flag, and it would have broken the entire point of persisting cases: once `evals/` accumulates regression cases from earlier tickets, demanding a blanket RED would mean demanding that prior coverage fail. Two separate assertions:
+
+| set | at 3.5a (pre-build) | at 5.7 (post-build) |
+| -- | -- | -- |
+| cases this ticket ADDS | **RED** — they must detect the absence of the thing being built | **GREEN** |
+| cases already in `evals/` | **GREEN** — a new ticket must not start by breaking prior coverage | **GREEN** |
+
+A pre-build RED on the existing suite is not a discriminating case, it is a regression you have not noticed yet, and it must block before any code is written.
+
+
+⛔ **This receipt is SPECIFIED here and ENFORCED nowhere yet.** `[NOT CODIFIED — owner: cyborg, ETA: 2026-12-24]`
+
+Six cross-family jury passes over this stage found twenty-nine real defects, and the last two rounds were almost entirely schema precision: an enum spelled two ways, one field carrying two independent axes, a count standing in for case identity. That is not a sign the spec needs a seventh round of wording. It is the OBJECTIVE-CODIFICATION invariant arriving on schedule — *prose amplifies variance; code collapses it to zero* — and a machine-checkable contract written in a markdown table will keep drifting from itself because nothing executes it.
+
+So the honest state, rather than a seventh pass pretending otherwise: the table below is the **intended** contract and an agent should follow it, but the enforcement primitive is a `ship-feature-eval-gate` rule — a JSON schema for the receipt plus a handler that validates it and BLOCKS Stage 4 / PR — and that rule does not exist. Until it does, this gate is an instruction to a reader, which is the category of thing XOS-456 spent a day proving does not fire. Tracked in XOS-460.
+
+**ONE RECEIPT, BOTH RUNS — the single source of truth for 3.5a and 5.7.**
+
+Five jury passes kept finding the same shape of bug in this stage: a condition stated in one place, contradicted or not carried in another. The cause was prose describing a contract instead of a contract. So the contract is a table, both stages read this table and nothing else, and every field is present at both runs:
+
+| field | 3.5a (pre-build) | 5.7 (post-build) |
+| -- | -- | -- |
+| `grader` | `claude-plugin-eval` | same |
+| `base_rev` | the SHA 3.5a ran against | **the same SHA** |
+| `pre_build` | `ran` · `skipped_no_target` | — (3.5a's own fact; see below) |
+| `cases_total` | every case the eval dir resolved | **equal to 3.5a's**, unless `pre_build: skipped_no_target` |
+| `cases_new` | cases this ticket adds, relative to `base_rev` | same `k`, unless `pre_build: skipped_no_target` |
+| `suite_digest` | sha256 of ALL resolved case files **and** any shared graders | **must equal 3.5a's**, unless `pre_build: skipped_no_target` |
+| `new_result` | **RED** | **GREEN** |
+| `existing_result` | **GREEN**, or `na_empty_set` when `n == k` | same rule |
+| `red_cause` | `assertion_failure` | `na` |
+| `applicability_3_5a` | `required` · `waived_<who>` | carried forward verbatim |
+| `applicability_3_5b` | `required` · `na_no_prompt_surface` · `waived_<who>` | carried forward verbatim |
+| `baseline_delta_3_5b` | the measured with-skill-minus-baseline pass-rate, or `na` | re-measured, still **> 0** |
+
+**`pre_build` is a separate axis from applicability, and that is the fix for the one contradiction all three judges found.** A brand-new plugin has no directory to evaluate, so 3.5a cannot run — but that is a fact about *timing*, not about whether the gate applies. Encoding it as `applicability_3_5a: na_new_plugin` made it carry forward verbatim (per the table) while also needing not to (per 5.7), and the zeroing rule then set its counts to `0` and its digest to `na` while 5.7 demanded both nonzero and matching. Three mutually impossible rules for one case. `pre_build: skipped_no_target` belongs to 3.5a alone, never carries forward, and releases 5.7 from the equality checks it cannot satisfy — while `applicability_3_5a` stays `required`, so **5.7 is still the gate** and a new plugin cannot ship with its evals unrun.
+
+**`cases_total` must be EQUAL at both runs, not "same or more".** A judge caught that "same or more" is mathematically impossible with a fixed `base_rev` and a constant `cases_new`: any case added after 3.5a would be new relative to that SHA, so it would have to appear in `cases_new` too, which must stay `k`. Cases added mid-ticket mean re-running 3.5a to re-establish the baseline, not quietly growing the total.
+
+**`suite_digest` covers the whole suite, not just the new cases.** Replaces the earlier `case_digest`, because a judge pointed out it protected only new-case contents — existing regression cases and shared graders could be weakened between runs without violating it, which reopens the exact cheat the digest exists to close.
+
+**3.5b has its own fields now.** The receipt claimed to cover both halves while carrying only 3.5a's, so a zeroing rule for "a skipped half" had nothing to zero. `baseline_delta_3_5b` records the measured advantage and must not regress at 5.7.
+
+**Each half owns specific fields, so a waiver zeroes an unambiguous set.** 3.5a owns `pre_build`, `cases_total`, `cases_new`, `new_result`, `existing_result`, `red_cause`, `suite_digest`. 3.5b owns `baseline_delta_3_5b`. `grader`, `base_rev` and both `applicability_*` fields are shared and are **always** populated — a waiver never blanks the record of who waived what, against which revision.
+
+**When a half is `waived_<who>` or `na_no_prompt_surface`**, that half's own fields read `na` and its counts read `0` — never blank, and never a plausible-looking number. A skipped run that leaves `cases_total` empty is indistinguishable from a run that found nothing, which is the whole failure mode this receipt exists to make visible.
+
+**Two limits this receipt does NOT close, named rather than papered over.** Both were raised by judges and both are properly the handler's job (XOS-460), not more table:
+
+1. **`suite_digest` freezes the suite only BETWEEN runs.** A case or shared grader weakened *before* 3.5a is never detected, because 3.5a is where the baseline is taken. Closing it needs the digest compared against `base_rev`'s committed suite, which is a git read a handler can do and a markdown table cannot.
+2. **`baseline_delta_3_5b` is a pass-rate number with no provenance** — no case identities, sample count, baseline version or grading criteria travel with it. A non-regression check on a bare number is weak, and strengthening it means a structured result object, which is again the handler.
+
+Treat a green 3.5 receipt as evidence about what it measures and nothing more. That is a smaller claim than this stage made in its first six drafts, and it is the true one.
+
+**FAIL conditions, at both runs, subject to `applicability_*` and `pre_build`:**
+`cases_total == 0` · `cases_new == 0` · `new_result` not the value its column requires · `existing_result == RED` · `red_cause != assertion_failure` at 3.5a · `suite_digest` mismatch · **`baseline_delta_3_5b <= 0`**.
+
+A judge caught that checking only "regressed" let a skill that **ties** baseline pass — and a tie is the definitive evidence that the skill earns nothing. `> 0` is the condition; "did not regress" was never the bar.
+
+⚠ **At least ONE new case must be RED. The others may pass, and that is fine.** Two jury passes were needed to get this right, because I first wrote that any pre-build-passing case is "decoration" and then, after being corrected, left that word standing a few paragraphs from the permission that contradicts it.
+
+The correct rule: supplemental regression and boundary cases added alongside a feature can legitimately pass before the feature exists, and they are worth having. What must not happen is a ticket adding `k` cases where **none** of them detects the absence of the thing being built — that is the pass-over-nothing this stage exists to stop. So `new_result: RED` means *at least one new case fails pre-build*, never *all of them do*. Demanding all would push authors to stop writing boundary cases, which is the opposite of the goal.
+
+**A brand-new plugin has no pre-build target, and that is not a RED.** `claude plugin eval ./plugins/<scope>/<plugin>` fails outright when the directory and manifest do not exist yet, which is normal for a new plugin and would otherwise surface as `red_cause: missing_target` — a broken invocation reporting success at being broken. Record `pre_build: skipped_no_target`, leave `applicability_3_5a: required`, and **Stage 5.7 is the gate**: the cases must still be authored at 3.5 and must go green at 5.7. `pre_build` describes 3.5a's run, not the gate's applicability — so it never *promotes* a half to skipped the way an `applicability_*` value would, but **5.7 does read it**, because 5.7 needs to know whether an earlier run exists to compare against. A judge flagged the earlier "never carries forward" as making that value unreachable at exactly the moment it is needed; it is retained in the receipt and read, just never treated as an exemption.
+
+`--help` states the eval dir is `evals/` "unless `--eval-dir` or the manifest says otherwise", and says nothing about resolving for one plugin inside a monorepo — so pass `--eval-dir` explicitly rather than trusting discovery. Exit 0 with zero cases discovered is green-on-nothing, and a monorepo path that silently resolves no `evals/` produces exactly that.
+
+### 3.5b — with-skill vs baseline (the agent team; keeps answering what 3.5a cannot)
+
+`claude plugin eval` scores a plugin against cases. It does not answer *"is the user better off with this skill than without it"* — that needs the same prompt run both ways. So keep the team loop for the delta (this work is inherently parallel — that is the point).
+
+⚠ **What "with-skill" means before the build, which a jury flag found undefined.** The loop needs a candidate to run, and at 3.5 none is built. So the with-skill arm runs **the drafted SKILL.md text** — a skill is largely prompt, so its draft IS a runnable candidate in a way that a drafted TypeScript change is not. That is the loop's reach and its limit: it iterates the skill's INSTRUCTIONS against baseline, which is genuinely what Stage 3.5 should be shaping. It says nothing about hooks, scripts or handlers that ship alongside, and the Stage-5.7 rerun is what covers those. **When the artifact has no prompt-shaped surface to run (a pure hooks/scripts change), 3.5b does not apply — skip it explicitly and say so in the receipt rather than reporting a pass.**
 
 1. Write 2–3 realistic test prompts a real user would say.
 2. **Spawn a Claude agent team** — for each test prompt, a **with-skill** subagent and a **baseline** subagent (no skill / previous version), launched in the SAME turn (parallel, not serial). This is the agent-team work; do NOT serialize it.
@@ -257,7 +367,22 @@ A skill that isn't proven to beat baseline is unshipped quality. Run the **skill
 4. Generate the eval-viewer and present results to the human; collect feedback.
 5. Iterate the skill until it beats baseline on the discriminating evals. The loop closes when with-skill clearly wins, not at first draft.
 
-Gate: a plugin/skill does NOT proceed to PR/Gate B until the eval loop shows it beats baseline (or the human explicitly waives it). Reference: the skill-creator skill + `eval-viewer/generate_review.py`.
+**Gate (FAIL-HARD), with its one exemption carried through rather than contradicted.** **3.5a blocks STAGE 4 (the build); 3.5b and the 5.7 rerun block PR/Gate B.** A jury pass caught this gate naming only PR/Gate B while 3.5a's own text said it must block before any code is written — two different gates for two different facts, now said once. A plugin/skill does not proceed past those points until:
+
+**Both halves must independently clear. A waiver covers the half it names and nothing else.**
+
+| half | must be | blocks |
+| -- | -- | -- |
+| **3.5a** | receipt conditions satisfied, **or** `pre_build: skipped_no_target` with 5.7 as the gate, **or** `applicability_3_5a: waived_<who>` | **Stage 4** (the build) |
+| **3.5b** | beats baseline (`baseline_delta_3_5b > 0`), **or** `applicability_3_5b: na_no_prompt_surface`, **or** `applicability_3_5b: waived_<who>` | **PR / Gate B** |
+
+A judge caught the previous phrasing — "3.5a … and 3.5b … or the human waives either" — parsing as `(3.5a AND 3.5b) OR waiver`, so **waiving 3.5b would have bypassed 3.5a entirely.** A waiver is per-half, recorded in that half's own `applicability_*` field with who granted it, and it says nothing about the other half. Each row above blocks a different gate, so one cannot stand in for the other.
+
+A jury pass caught this gate demanding both halves unconditionally while 3.5b two sections above granted an exemption — making the exemption unreachable, which is worse than not having written it: a reader follows it, the gate rejects them, and the rule loses authority. An exemption that the gate does not know about is not an exemption.
+
+⚠ **Stage 3.5 runs BEFORE the build, so it cannot say anything about the shipped code — and it does not claim to.** Also a jury catch, twice: an earlier draft of this paragraph said 3.5 "scores the design and produces green", which contradicts the RED requirement two sections up. It does not produce green. What 3.5 establishes is that the cases **discriminate** (new ones RED) and that nothing is already broken (existing ones GREEN). **Stage 5.7 is the only run that produces evidence about the implementation.** A pre-implementation pass treated as post-implementation evidence is a receipt for work that had not happened yet. Reference: `claude plugin eval --help`, the skill-creator skill + `eval-viewer/generate_review.py`.
+
+A waiver is a decision someone makes out loud, not a stage that quietly reported green because no cases existed to run. **An empty `evals/` directory is a FAIL, never a pass** — zero cases scoring 100% is the purest form of a check whose failure is indistinguishable from success.
 
 ---
 
@@ -419,9 +544,64 @@ Pass/fail:
 
 Run this after Stage 5.5 is `PASS` or `not_applicable`, before Stage 6 review.
 
-Invoke the existing Claude Code built-in `/simplify` skill over the changed code. Its lane is: review changed code for reuse, simplification, efficiency, and altitude cleanups; apply fixes; quality-only. **Do not build a new simplify skill.**
+`/simplify` is a **built-in slash command compiled into the Claude Code binary** — not a skill, not a plugin, not a file. Verified 2026-12-10 against `claude-code/2.1.274`, which carries its own two preamble strings:
 
-If `/simplify` is not invokable from the pipeline context, fall back to a Codex-routed simplification pass with the same behavior-preserving constraint.
+```
+`/simplify → 4 cleanup agents in parallel → apply the fixes`
+`/simplify → <agent tool> unavailable → single-pass inline cleanup → apply the fixes`
+```
+
+**So it cannot be declared as a dependency, and does not need to be.** The plugin manifest schema has no dependency field at all (checked across every plugin in `claude-plugins-official`: the fields are name/description/version/author/homepage/keywords/commands/… and nothing resembling `dependencies`). Anthropic's marketplace `code-simplifier` plugin is a different, unrelated thing — a single **agent** file — and is not what this stage means.
+
+This also means searching for it the obvious ways finds NOTHING, which has already wasted one investigation: it is absent from `~/.claude/commands/`, from every `~/.claude/plugins/cache/` tree, and from a session's available-skills list, because a compiled-in slash command lives in none of those places. Do not conclude from those three empty searches that the capability is missing. **Do not build a new simplify skill** either — its lane is exactly ours (review changed code for reuse, simplification, efficiency, altitude cleanups; apply fixes; quality-only).
+
+**Three instruments, in preference order, and the receipt MUST name which one ran:**
+
+1. **`/simplify` itself**, when the pipeline context can reach it. Prefer this.
+2. **A parallel cleanup fan-out**, when it cannot: fan out cleanup agents over the changed files via the Agent tool and apply the behavior-preserving fixes. Codex-routed single-pass cleanup is the third choice.
+
+   ⚠ **Do not claim these are equivalent to `/simplify`.** A jury flag on this stage, and it was right: two preamble strings tell us `/simplify` fans out four cleanup agents when an agent tool is present and goes single-pass inline when it is not. They do NOT tell us its prompts, its selection of what to touch, or its accept/reject criteria. Paths 2 and 3 are the same SHAPE at a lower, unverified fidelity. That is why the receipt names the instrument instead of recording "simplify: done".
+
+⛔ **No silent substitution.** A stage that quietly swaps its primary instrument for a fallback and still reports "Stage 5.6 done" is the defect class this pipeline exists to remove: the receipt reads identical either way, so nobody can tell which quality pass the code actually got, and over many features nobody chose the weaker one — it just happened.
+
+**The receipt is written AT Stage 5.6, not in the Stage-10 summary.** Another jury catch: Stage 10 runs after Stages 6, 7 and 8, so a Stage-10 field cannot gate Stage 5.6 — the work would already have been reviewed, merged and deployed by the time the missing receipt was noticed. 5.6 emits `simplify_instrument: /simplify | agent-fanout | codex-single-pass` contemporaneously, and an absent value blocks progression to Stage 5.7. Stage 10 then quotes it rather than being where it first appears.
+
+**Scope: CHANGED CODE ONLY.** Anand asked whether it should run over the whole codebase. It should not, for three reasons, the first of which is disqualifying:
+
+1. **Review becomes impossible.** This stage is behavior-preserving *by assertion* — "discard the patch on any behavior change". A repo-wide patch across hundreds of files cannot be reviewed, so "no behavior change" silently degrades from verified to hoped, bounded only by whatever the tests happen to cover.
+2. **Blast radius detaches from the ticket.** A regression found later cannot be bisected to a feature if the simplify commit touched everything, and rollback stops being surgical.
+3. **It drowns the cross-family judge.** Stage 6 reviews the diff; a large cleanup diff buries the handful of lines that are the actual feature, and review quality collapses exactly where it matters most.
+
+The tempting counter-argument is that real defects hide in UNCHANGED files — XOS-456 found a stale CI `paths:` filter and an installer shipping 8 of 13 skills, both in files nobody touched. But `/simplify` would not have caught either: those are reference-integrity failures, not complexity. **Gates catch those, not a cleanup pass.** A whole-repo simplify would pay all three costs above and still miss them.
+
+### The whole-repo pass is a real pass — it just gets its own PR
+
+Anand: *"i like full pass simplify as another pass."* Agreed, and the distinction matters: the problem was never whole-repo simplify, it was whole-repo simplify **riding a feature PR**. Separated, objections 2 and 3 go away outright — the diff is the deliverable rather than noise around one, the reviewer knows cleanup is the whole subject, and a later bisect lands on a commit that says so.
+
+⚠ **Objection 1 is reduced, not dissolved, and a jury flag was right to call the stronger claim.** A full suite passing before and after does not *prove* behavior preservation; it proves no covered behavior changed. Uncovered behavior is exactly where a cleanup pass is most likely to break something quietly, and a large diff is still a large diff to review. So the honest claim is narrower: separation buys a reviewer who knows what they are looking at, a measurable before/after on the covered surface, and a bisectable commit — it does not buy certainty, which is why the size rule below is a hard rule and not advice.
+
+**Full-repo simplify pass — a standalone run, NOT a stage of this pipeline:**
+
+⚠ **There is no documented scope flag, and no verified whole-repo invocation.** I drafted this as `/simplify --full` and then checked: the binary carries no `--full`, no `--all` and no scope argument for it (the only `--simplify-*` string in there is git's unrelated `--simplify-merges`). Do not write a flag into a runbook without grepping for it first — inventing plausible CLI surface is the same failure as pinning a plausible model name.
+
+A jury pass then made the sharper point: this section promises broader scope while admitting scope cannot be controlled, and **no whole-repo invocation has actually been run and observed**. So the honest status is that the PASS is specified and the INVOCATION is not. Until someone runs it once and records what it did, treat this as:
+
+- **run it the way the tool allows** — point it at the repo or subtree the ticket names, in a session dedicated to that ticket, and record the invocation used in the PR body;
+- the first such PR is also the experiment that establishes whether the tool honours a whole-repo scope at all. **If it only touches changed files, say so in that PR and this section gets rewritten** rather than quietly continuing to promise something nobody has seen.
+
+| | |
+| -- | -- |
+| **Trigger** | its own ticket, run deliberately. Never auto-fired, never inside a feature run. |
+| **Scope** | the whole repo, or a named subtree when the repo is large enough that one PR cannot be reviewed. |
+| **Branch** | `chore/simplify-<subtree>-<date>`, one PR, nothing else in it. |
+| **Gate** | full test suite + typecheck + build green BEFORE and AFTER, compared. This bounds the risk to UNCOVERED behavior instead of all behavior — a real improvement over the per-feature stage, and not the same thing as proof. |
+| **Review** | cross-family jury on the diff, with the rubric told this is a no-behavior-change refactor so it hunts semantic drift rather than design. |
+| **Size rule** | if the diff cannot be reviewed in one sitting, SPLIT by subtree and ship several. An unreviewable cleanup PR is the failure mode this separation exists to avoid, and it returns the moment the pass gets greedy. |
+| **Forbidden** | shipping it together with a feature, or in the same PR as a behavior change of any kind. |
+
+**Cadence: after a burst of feature work on a subtree, not on a calendar.** Simplify pressure accumulates where code was just churned, so run it where the churn was. A monthly cron would mostly produce empty diffs on quiet subtrees while the hot one keeps drifting.
+
+**One honest limit, so nobody expects the wrong thing.** A full pass cleans complexity. It does NOT find dead references, stale CI filters, or an installer that ships a subset — XOS-456's actual defects, all in files nobody had touched. Those need gates (G1-G11, XOS-457), and a green full-pass must never be read as evidence about them.
 
 Allowed changes:
 
@@ -450,6 +630,7 @@ After Stage 5.6, rerun the impacted verification set before Stage 6:
 - lint, typecheck, and build when present and relevant
 - any Stage 3/5 checks that cover code touched by simplify
 - Stage 5.5 again if simplify touched UI, styles, routes, visual assets, browser-visible behavior, or CLI rendering
+- **Both halves of Stage 3.5 again when the shipped artifact is a plugin or skill — under the SAME `applicability_3_5a` / `applicability_3_5b` values 3.5a recorded.** Read the receipt table in Stage 3.5; do not re-derive the conditions here. 3.5a flips `new_result` RED → GREEN against the built candidate at the same `base_rev`; 3.5b re-runs because the beats-baseline advantage was measured against the SPECCED skill and implementation or the Stage-5.6 simplify pass can erode it with nothing failing. An advantage measured on a draft is not evidence about what ships. A half marked `na_no_prompt_surface` or `waived_<who>` in `applicability_3_5a` / `applicability_3_5b` stays that way here and is not silently promoted back to required. **`pre_build: skipped_no_target` defines ALL of 3.5a's result fields, not two of them.** A judge caught that exempting `cases_total` and `suite_digest` while still demanding `new_result: RED`, `red_cause: assertion_failure` and a matching `cases_new` left the path self-contradictory. When 3.5a could not run, its entire result set is `na`: `cases_total: na`, `cases_new: na`, `new_result: na`, `existing_result: na`, `red_cause: na`, `suite_digest: na`. Stage 5.7 then establishes all of them for the first time and compares against nothing. 5.7 is still required; it simply has no earlier run to equal.
 
 If the rerun fails because of the simplify patch, discard the simplify patch and rerun Stage 5. If the failure persists without the simplify patch, return to Stage 4/5 and fix the underlying issue.
 

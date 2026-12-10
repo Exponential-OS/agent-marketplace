@@ -1,3 +1,98 @@
+## [1.13.0] - 2026-12-10 - Stage 3.5 gains the official grader; Stage 5.6 stops lying about its instrument
+
+Anand: "is there a call to 'simplify' command used in ship feature... it may help catch
+these stupid leading no where errors" then "'simplify' is an actual claude code command.
+how come it is not detected. What about skill evaluator or plugin evaluator skills not
+catching all these issues in ship feature".
+
+He was right on both counts and I was wrong on the first one.
+
+### Stage 5.6 — `/simplify` is real, and the old text sent readers hunting
+
+`/simplify` is a **built-in slash command compiled into the Claude Code binary**. Verified
+against `claude-code/2.1.274`, which carries its own preamble strings:
+
+```
+`/simplify -> 4 cleanup agents in parallel -> apply the fixes`
+`/simplify -> <agent tool> unavailable -> single-pass inline cleanup -> apply the fixes`
+```
+
+The previous text called it a "skill", which is what cost an investigation: a compiled-in
+slash command appears in NONE of the three places you would look — not
+`~/.claude/commands/`, not any `~/.claude/plugins/cache/` tree, not a session's
+available-skills list. Three empty searches read as "the capability is missing", and I
+filed a ticket saying so (XOS-458, now corrected).
+
+**No dependency can be declared for it, and none is needed.** The plugin manifest schema
+has no dependency field at all — checked across every plugin in `claude-plugins-official`.
+Anthropic's marketplace `code-simplifier` plugin is an unrelated single agent file and is
+not what this stage means.
+
+Fixed the real defect too: the stage had a silent fallback. A stage that swaps its primary
+instrument and still reports "5.6 done" reads identical either way, so nobody can tell
+which quality pass the code got — and over many features nobody CHOOSES the weaker one, it
+just happens. Stage 5.6 now names the instrument (`/simplify` / `agent-fanout` /
+`codex-single-pass`) or it is not green. Generalized at the top of the stage map: any stage
+that can substitute a fallback must name what actually ran.
+
+### Stage 3.5 — `claude plugin eval` exists and we were not using it
+
+```
+$ claude plugin eval --help
+  eval [target]   Run eval cases (<eval dir>/**/case.yaml or prompt.md + graders/*.md;
+                  the eval dir is evals/ unless --eval-dir or the manifest says
+                  otherwise) against a plugin and report scored results.
+```
+
+`evals/` directories across our repos on 2026-12-10: prompt-engineering-in-action 0,
+xos 0, career-intelligence-engine 0, agent-marketplace 0. No manifest declared an eval dir.
+
+Stage 3.5 is now two halves, both required, because they answer different questions:
+
+- **3.5a `claude plugin eval`** against cases COMMITTED to `evals/`. The official format's
+  value is persistence: a per-ticket agent-team comparison evaporates when the ticket
+  closes, which is how nine months of skill work produced zero regression coverage.
+- **3.5b with-skill vs baseline** agent team, kept because the grader scores a plugin
+  against cases and cannot answer "is the user better off with this skill than without it"
+  — that needs the same prompt run both ways.
+
+Gate is FAIL-HARD on both, and **an empty `evals/` directory is a FAIL, never a pass**:
+zero cases scoring 100% is the purest form of a check whose failure is indistinguishable
+from success.
+
+### Stage 5.6 scope — changed code per feature, whole repo as its own pass
+
+Anand: *"should '/simplify' be used for entire code or just changed code. what is the
+down side?"* then *"i like full pass simplify as another pass."*
+
+Per feature: **changed code only.** Whole-repo riding a feature PR has three downsides and
+the first disqualifies it — the stage is behavior-preserving BY ASSERTION ("discard on any
+behavior change"), and a patch across hundreds of files cannot be reviewed, so
+"no behavior change" degrades from verified to hoped. It also detaches blast radius from
+the ticket, and it drowns the Stage-6 judge in cleanup noise.
+
+Separately: a **full-repo pass is a legitimate first-class run** with its own ticket and
+its own PR. Separated, every objection dissolves — the diff IS the deliverable, the
+reviewer knows cleanup is the subject, and a bisect lands on a commit that says so. Full
+suite + typecheck + build compared before AND after, so behavior-preserving becomes a
+measurement rather than an assertion. Split by subtree when one PR cannot be reviewed in a
+sitting. Cadence follows churn, not a calendar.
+
+No scope flag was invented for it: the draft said `/simplify --full`, a grep of the binary
+found no such flag, and the correction is recorded in the stage so the next reader does not
+re-add it. Inventing plausible CLI surface is the same failure as pinning a plausible model
+name, which is what XOS-456 was about.
+
+One honest limit stated in the stage: a full pass cleans complexity and does NOT find dead
+references, stale CI filters, or an installer shipping a subset. Those need gates.
+
+### Why this shipped now
+
+XOS-456 found four defects that every existing gate structurally could not see — dead model
+pins, a CI `paths:` filter that silently stopped firing, 19 tests outside the test glob, and
+an installer shipping 8 of 13 skills. The common thread: every gate evaluates the artifact,
+no gate evaluates the gates. Tracked in XOS-459.
+
 ## [1.12.0] - 2026-11-25 - Linear stays required, and the requirement is now unmissable (XOS-414)
 
 Anand decided option A: Linear remains a hard prerequisite, no local claim backend. That
