@@ -114,7 +114,18 @@ test("BLOCK: installed version below marketplace is loud and lists the plugin", 
   expect(result.verdict).toBe("BLOCK");
   expect(result.message).toContain("WHAT: installed xos plugin cache is behind the marketplace catalog.");
   expect(result.message).toContain("⚠ STALE: exponential-developer installed 0.5.0 < marketplace 0.6.0");
-  expect(result.message).toContain("claude plugin install exponential-developer && /reload-plugins");
+  // `claude plugin install` does not close a version skew for an ALREADY-INSTALLED
+  // plugin: verified live 2026-12-11, it printed "already installed", exited 0, and left
+  // installPath on the old version while the catalog advertised a newer one. The gate
+  // that DETECTS skew must not hand out a command that cannot close it.
+  expect(result.message).toContain(
+    "claude plugin marketplace update xos && claude plugin update exponential-developer@xos, then /reload-plugins in this session"
+  );
+  // Negative too: a positive-only assertion still passes if someone re-adds `install`
+  // alongside the working command.
+  expect(result.message).not.toContain("claude plugin install exponential-developer");
+  // `/reload-plugins` is a slash command, not a shell command, so it must not be chained.
+  expect(result.message).not.toContain("&& /reload-plugins");
   expect(result.stale.map((check) => check.plugin)).toEqual(["exponential-developer"]);
 });
 
@@ -150,6 +161,11 @@ test("BLOCK: missing install is flagged as stale against marketplace", () => {
   expect(result.verdict).toBe("BLOCK");
   expect(result.message).toContain("⚠ STALE: exponential-developer installed missing < marketplace 0.6.0");
   expect(result.stale[0]?.status).toBe("missing_install");
+  // A plugin that was never installed has nothing to re-point, so `update` is the wrong
+  // verb here even though it is the right one for a stale install. The first cut of the
+  // 2.2.1 fix sent this case down the update path; cross-family review caught it.
+  expect(result.message).toContain("claude plugin install exponential-developer@xos");
+  expect(result.message).not.toContain("claude plugin update exponential-developer@xos");
   expect(result.stale[0]?.requires_reload).toBe("exponential-developer@0.6.0");
 });
 

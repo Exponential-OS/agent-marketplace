@@ -4,7 +4,7 @@
  *
  * Compares installed xos plugin cache versions against the marketplace catalog.
  * A real installed < marketplace skew is a BLOCK because the running swarm is
- * stale and must reinstall + reload before "shipped" can mean activated.
+ * stale and must update + reload before "shipped" can mean activated.
  *
  * Direct input:
  *   { "plugin": "exponential-developer" }
@@ -43,7 +43,37 @@ function selfSessionId(options: ProcessOptions): string | null {
   return options.sessionId ?? cleanString(env["CLAUDE_SESSION_ID"]) ?? null;
 }
 const MARKETPLACE_RELATIVE_PATH = join("agent-marketplace", ".claude-plugin", "marketplace.json");
-const INSTALL_REMEDIATION_SUFFIX = "&& /reload-plugins";
+const MARKETPLACE_NAME = "xos";
+
+/**
+ * The remediation this gate hands the operator. It must be a command that actually
+ * closes the skew the gate just detected.
+ *
+ * `claude plugin install <p>` does NOT close a version skew for a plugin that is
+ * already installed at this scope. Verified live 2026-12-11 against a real skew
+ * (installed 2.1.0, catalog 2.2.0): it printed "Plugin is already installed", exited 0,
+ * and left installed_plugins.json pointing at 2.1.0. A session following that
+ * instruction would hit this same STALE block next run, having done as told.
+ * `claude plugin update <p>` is what re-points an existing install.
+ *
+ * But a plugin that is MISSING entirely has nothing to re-point, and `update` is the
+ * wrong verb for it — hence the branch. (Caught by cross-family review; the first cut
+ * of this fix sent missing_install down the update path.)
+ *
+ * Three further details, each from a real failure mode rather than taste:
+ *   - the target is qualified `<plugin>@xos`, because a bare name is ambiguous when two
+ *     installed marketplaces carry the same plugin name;
+ *   - the catalog refresh comes first. Whether `plugin update` refreshes on its own is
+ *     NOT determinable from the CLI's documented behaviour, so the two-step is written
+ *     out rather than assumed away;
+ *   - `/reload-plugins` is a Claude Code slash command, not a shell command, so it is
+ *     named as a following step instead of chained with `&&` into a line that cannot run.
+ */
+function remediationFor(check: PluginCheck): string {
+  const target = `${check.plugin}@${MARKETPLACE_NAME}`;
+  const verb = check.installedVersion === null ? `claude plugin install ${target}` : `claude plugin update ${target}`;
+  return `claude plugin marketplace update ${MARKETPLACE_NAME} && ${verb}, then /reload-plugins in this session`;
+}
 const VERSION_KEYS = ["version", "latest", "latestVersion", "currentVersion", "current_version"];
 const NAME_KEYS = ["name", "id", "slug", "pluginName", "plugin_name"];
 
@@ -629,7 +659,7 @@ export function sessionRemediation(entry: SessionState, installedVersion: string
 
 function staleLine(check: PluginCheck): string {
   const installed = check.installedVersion ?? "missing";
-  return `⚠ STALE: ${check.plugin} installed ${installed} < marketplace ${check.marketplaceVersion} — claude plugin install ${check.plugin} ${INSTALL_REMEDIATION_SUFFIX}`;
+  return `⚠ STALE: ${check.plugin} installed ${installed} < marketplace ${check.marketplaceVersion} — ${remediationFor(check)}`;
 }
 
 function unknown(target: string, what: string, how: string): HandlerOutput {
@@ -669,7 +699,7 @@ function block(target: string, reason: string, checked: PluginCheck[]): HandlerO
     verdict: "BLOCK",
     target,
     reason,
-    message: ["WHAT: installed xos plugin cache is behind the marketplace catalog.", "HOW: reinstall stale plugins and reload this session:", ...stale.map(staleLine)].join("\n"),
+    message: ["WHAT: installed xos plugin cache is behind the marketplace catalog.", "HOW: refresh the catalog, update the stale plugins, and reload this session:", ...stale.map(staleLine)].join("\n"),
     stale,
     checked,
   };

@@ -23,7 +23,7 @@
       "target": "resolved marketplace catalog path",
       "reason": "machine-readable rationale",
       "message": "human-readable WHAT/HOW remediation plus loud stale plugin list",
-      "stale": "plugins requiring claude plugin install <p> && /reload-plugins"
+      "stale": "plugins requiring claude plugin marketplace update xos && claude plugin update <p>@xos (or install, when missing entirely), then /reload-plugins"
     },
     "fail_hard": {
       "installed_below_marketplace": true,
@@ -43,5 +43,5 @@
   "last_update": "2026-06-29",
   "catalog": "agent-marketplace/.claude-plugin/marketplace.json",
   "installed_cache": "~/.claude/plugins/cache/xos/<plugin>/<version>",
-  "litmus": "If marketplace says <plugin>@Y but this session has installed cache <plugin>@X where X < Y (or missing), BLOCK loudly with the reinstall + /reload-plugins command."
+  "litmus": "If marketplace says <plugin>@Y but this session has installed cache <plugin>@X where X < Y (or missing), BLOCK loudly with the catalog-refresh + plugin-update + /reload-plugins command (install is a no-op on an already-installed plugin)."
 }
