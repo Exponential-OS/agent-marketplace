@@ -188,3 +188,77 @@ test("target is resolved from cwd", () => {
   const result = processInput({ command: "git push origin feat/x", cwd: "." }, options());
   expect(result.target).toBe(resolve("."));
 });
+
+// --- XOS-453: the merge gate's receipt check was two unanchored substring tests ---
+// `body.includes(MARKER) && /^- verdict: (GREEN|RED)$/m.test(body)`. The marker and
+// the verdict line did not have to be in the same block, or anywhere near each other,
+// and the strict JUDGE_RECEIPT_BLOCK_PATTERN twelve lines above was never called by
+// the handler. Each test below FAILS against that implementation.
+
+function receiptAt(verdict: "GREEN" | "RED", ts: string): string {
+  return `<!-- ${JUDGE_RECEIPT_MARKER} -->
+## 🧪 Cross-family judge receipt
+- verdict: ${verdict}
+- families: google, openai
+- flags: 0 — none
+- escalated: no
+- ts: ${ts}`;
+}
+
+function mergeWith(body: string) {
+  const activeDir = tempActiveDir();
+  const opts = options(activeDir);
+  mkdirSync(join(activeDir, ".."), { recursive: true });
+  opts.fetchPrBody = () => body;
+  const result = processInput({ command: "gh pr merge 123 --auto --squash", cwd: "/tmp" }, opts);
+  return { result, log: readFileSync(opts.logPath!, "utf8") };
+}
+
+test("XOS-453 BLOCK: marker plus a stray verdict line in unrelated prose is not a receipt", () => {
+  // The stray line must be a BARE `- verdict: GREEN` to exercise the old loose check:
+  // JUDGE_VERDICT_LINE_PATTERN is anchored to end-of-line, so "- verdict: GREEN was the
+  // outcome last week" never matched it and a test using that phrasing passes against the
+  // unfixed handler — vacuous, proving nothing.
+  const { result } = mergeWith(
+    `## Summary\nMoved the judge wiring.\n\n<!-- ${JUDGE_RECEIPT_MARKER} -->\n\n` +
+      "Notes from last week's review, before the rewrite:\n- verdict: GREEN\n\nNo judge ran on this PR.\n"
+  );
+  expect(result.verdict).toBe("BLOCK");
+  expect(result.reason).toContain("missing cross-family judge receipt");
+});
+
+test("XOS-453 BLOCK: marker plus verdict line but no heading, families, flags or ts", () => {
+  const { result, log } = mergeWith(`<!-- ${JUDGE_RECEIPT_MARKER} -->\n- verdict: GREEN\n`);
+  expect(result.verdict).toBe("BLOCK");
+  expect(result.reason).toContain("missing cross-family judge receipt");
+  // A present-but-malformed block earns its own HOW: the remedy differs from "no receipt".
+  expect(result.message).toContain("carries the `ship-feature-judge-receipt:v1` marker but no well-formed receipt block");
+  expect(result.message).toContain("paste its block verbatim");
+  expect(log).toContain('"receipt_block_malformed":true');
+});
+
+test("XOS-453: verdict comes from the newest receipt, not the first text match (Stage 5.7 rerun)", () => {
+  // The accidental case: a stale GREEN, then a rerun that ended RED.
+  const { result, log } = mergeWith(
+    receiptAt("GREEN", "2026-06-29T12:00:00Z") + "\n\nRe-ran after the fix.\n\n" + receiptAt("RED", "2026-06-29T18:00:00Z")
+  );
+  expect(result.verdict).toBe("PASS"); // RED routes to human-merge by doctrine; it does not hard-block here
+  expect(log).toContain('"receipt_verdict_value":"RED"');
+  expect(result.reason).toContain("RED");
+});
+
+test("XOS-453: newest ts wins over document order", () => {
+  // Newest receipt appears FIRST, so a last-match rule would wrongly report RED.
+  const { result, log } = mergeWith(
+    receiptAt("GREEN", "2026-06-30T09:00:00Z") + "\n\nEarlier run, kept for history:\n\n" + receiptAt("RED", "2026-06-29T12:00:00Z")
+  );
+  expect(result.verdict).toBe("PASS");
+  expect(log).toContain('"receipt_verdict_value":"GREEN"');
+});
+
+test("XOS-453: a real full receipt still passes and records its verdict", () => {
+  const { result, log } = mergeWith(receipt("GREEN"));
+  expect(result.verdict).toBe("PASS");
+  expect(result.reason).toContain("cross-family judge receipt");
+  expect(log).toContain('"receipt_verdict_value":"GREEN"');
+});

@@ -33,7 +33,7 @@ export const JUDGE_RECEIPT_BLOCK_PATTERN = new RegExp(
     `- families: .+\\r?\\n` +
     `- flags: \\d+ — .+\\r?\\n` +
     `- escalated: (yes|no)\\r?\\n` +
-    `- ts: \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})(?:\\r?\\n|$)`,
+    `- ts: (\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2}))(?:\\r?\\n|$)`,
   "m"
 );
 
@@ -53,7 +53,6 @@ const GH_PR_MERGE_OPTIONS_WITH_VALUE = new Set([
   "--subject",
   "-t",
 ]);
-const JUDGE_VERDICT_LINE_PATTERN = /^\s*-\s*verdict:\s*(GREEN|RED)\s*$/m;
 
 type Verdict = "PASS" | "BLOCK";
 
@@ -443,8 +442,8 @@ function block(target: string, reason: string): HandlerOutput {
   return { verdict: "BLOCK", target, reason, message: BLOCK_MESSAGE };
 }
 
-function blockMerge(target: string, reason: string): HandlerOutput {
-  return { verdict: "BLOCK", target, reason, message: MERGE_RECEIPT_BLOCK_MESSAGE };
+function blockMerge(target: string, reason: string, message = MERGE_RECEIPT_BLOCK_MESSAGE): HandlerOutput {
+  return { verdict: "BLOCK", target, reason, message };
 }
 
 function decodePipe(pipe: Uint8Array | ArrayBuffer | undefined): string {
@@ -469,8 +468,48 @@ function defaultFetchPrBody(args: FetchPrBodyArgs): string | null {
   return decodePipe(result.stdout);
 }
 
+export interface JudgeReceipt {
+  verdict: "GREEN" | "RED";
+  ts: string;
+}
+
+/**
+ * XOS-453. Returns the AUTHORITATIVE judge receipt in a PR body, or null if the body
+ * carries no well-formed receipt block.
+ *
+ * What this replaced: `body.includes(MARKER) && JUDGE_VERDICT_LINE_PATTERN.test(body)`.
+ * Both halves were unanchored, so the marker and the verdict line did not have to be in
+ * the same block or anywhere near each other — a body carrying the HTML comment plus the
+ * words "- verdict: GREEN" in unrelated prose satisfied the gate that exists to prove a
+ * cross-family judge ran. JUDGE_RECEIPT_BLOCK_PATTERN, the strict check, sat twelve lines
+ * above and was called only by tests. The handler had its own third copy of the loose
+ * check inlined, which is the one that actually ran.
+ *
+ * Authoritative = newest `ts`, not first or last text match. Stage 5.7 is a rerun stage,
+ * so a PR legitimately accumulates receipts; under first-match a stale GREEN satisfied the
+ * gate for a run that ended RED. Ties break to the later block.
+ */
+export function readJudgeReceipt(body: string): JudgeReceipt | null {
+  // Fresh global clone per call: matchAll requires /g, and a module-level global regex
+  // would carry lastIndex across calls.
+  const all = new RegExp(JUDGE_RECEIPT_BLOCK_PATTERN.source, "gm");
+  let best: JudgeReceipt | null = null;
+  let bestMs = Number.NEGATIVE_INFINITY;
+  for (const match of body.matchAll(all)) {
+    const verdict = match[1] as "GREEN" | "RED";
+    const ts = match[3];
+    const ms = Date.parse(ts);
+    if (Number.isNaN(ms)) continue;
+    if (ms >= bestMs) {
+      bestMs = ms;
+      best = { verdict, ts };
+    }
+  }
+  return best;
+}
+
 export function hasJudgeReceipt(body: string): boolean {
-  return body.includes(JUDGE_RECEIPT_MARKER) && JUDGE_VERDICT_LINE_PATTERN.test(body);
+  return readJudgeReceipt(body) !== null;
 }
 
 function mergeReceiptWarning(match: ShippingMatch, options: ProcessOptions, err?: unknown): HandlerOutput {
@@ -499,26 +538,45 @@ function processMergeReceiptGate(match: ShippingMatch, options: ProcessOptions):
   if (body === null) return mergeReceiptWarning(match, options);
 
   const markerPresent = body.includes(JUDGE_RECEIPT_MARKER);
-  const verdictPresent = JUDGE_VERDICT_LINE_PATTERN.test(body);
-  if (markerPresent && verdictPresent) {
-    const output = pass(match.target, "gh pr merge allowed by cross-family judge receipt");
+  const receipt = readJudgeReceipt(body);
+
+  if (receipt) {
+    // RED passes deliberately. The merge-gating doctrine auto-applies the `human-merge`
+    // label on judge RED, so RED is routed to a human rather than hard-blocked here — and
+    // that human merges with the same `gh pr merge` this gate intercepts, so blocking RED
+    // would block the very path the doctrine prescribes. What this gate CANNOT yet see is
+    // whether the routing actually happened (it fetches the body, not the labels), so a
+    // RED verdict is recorded loudly instead. Tracked in XOS-471.
+    const suffix =
+      receipt.verdict === "RED"
+        ? " (verdict RED — doctrine routes RED to human-merge; this gate records it but does not enforce that routing)"
+        : " (verdict GREEN)";
+    const output = pass(match.target, "gh pr merge allowed by cross-family judge receipt" + suffix);
     log(output, options, {
       shipping_reason: match.reason,
       merge_receipt_gate: true,
       receipt_marker: true,
       receipt_verdict: true,
+      receipt_verdict_value: receipt.verdict,
+      receipt_ts: receipt.ts,
       pr_arg: match.prArg ?? null,
       repo: match.repo ?? null,
     });
     return output;
   }
 
-  const output = blockMerge(match.target, "gh pr merge blocked by missing cross-family judge receipt");
+  // A present-but-malformed receipt has a different remedy than a missing one, so it gets
+  // its own HOW: the author ran something, and the block is what is wrong.
+  const message = markerPresent
+    ? "WHAT: merge blocked — the PR body carries the `ship-feature-judge-receipt:v1` marker but no well-formed receipt block, so it does not prove a judge ran. HOW: the block must be the marker, then `## 🧪 Cross-family judge receipt`, then `- verdict:`/`- families:`/`- flags:`/`- escalated:`/`- ts:` on consecutive lines in that order. Re-run /ship-feature Stage 6 (judge-panel) and paste its block verbatim rather than editing one by hand."
+    : MERGE_RECEIPT_BLOCK_MESSAGE;
+  const output = blockMerge(match.target, "gh pr merge blocked by missing cross-family judge receipt", message);
   log(output, options, {
     shipping_reason: match.reason,
     merge_receipt_gate: true,
     receipt_marker: markerPresent,
-    receipt_verdict: verdictPresent,
+    receipt_verdict: false,
+    receipt_block_malformed: markerPresent,
     pr_arg: match.prArg ?? null,
     repo: match.repo ?? null,
   });

@@ -1,3 +1,79 @@
+## [2.2.0] - 2026-12-11 - the unskippable judge gate was checking for the words
+
+XOS-138 made the Stage-6 cross-family judge "UNSKIPPABLE" by having
+`ship-feature-gate` BLOCK a `gh pr merge` whose PR body carries no judge receipt.
+The check it performed was two unanchored substring tests:
+
+```ts
+body.includes(JUDGE_RECEIPT_MARKER) && JUDGE_VERDICT_LINE_PATTERN.test(body)
+```
+
+Is the marker anywhere, and is a `- verdict:` line anywhere. **Not in the same
+block. Not near each other.** A PR body carrying the HTML comment plus the words
+`- verdict: GREEN` somewhere in unrelated prose satisfied the gate whose entire
+purpose is to prove a judge ran — no heading, no families, no flags, no timestamp,
+no judge.
+
+| PR body | before | after |
+| -- | -- | -- |
+| real full receipt block | PASS | PASS |
+| marker + `- verdict: GREEN` in unrelated prose | **PASS** | BLOCK |
+| marker + verdict line, nothing else | **PASS** | BLOCK |
+| stale GREEN block, then a RED rerun block | **PASS as GREEN** | PASS, recorded as RED |
+
+### The correct check was already written, and dead
+
+`JUDGE_RECEIPT_BLOCK_PATTERN` — marker, heading, and `verdict`/`families`/`flags`/
+`escalated`/`ts` in order — sat twelve lines above the loose one and was called
+only by tests. The tests validated a regex the gate did not use.
+
+Worse than the ticket recorded: the handler never called `hasJudgeReceipt` either.
+It had a **third** copy of the loose logic inlined, and that copy was the one that
+ran. Three implementations of one check, and the only correct one was unreachable.
+
+Now there is one. `readJudgeReceipt` returns the authoritative receipt or null;
+`hasJudgeReceipt` delegates; the gate calls it.
+
+### Authoritative means newest `ts`, which is not a detail
+
+Stage 5.7 is a rerun stage, so a PR legitimately accumulates receipts. Under
+first-match, a stale GREEN satisfied the gate for a run that ended RED. That is how
+this fires **by accident** rather than by evasion, and it is the row in the table
+above that would have bitten a real ship. Ties break to the later block.
+
+### RED still passes, on purpose
+
+The merge-gating doctrine auto-applies `human-merge` on judge RED: RED is routed to
+a human, not hard-blocked. That human merges with the same `gh pr merge` this gate
+intercepts, so blocking RED would block the exact path the doctrine prescribes.
+What the gate cannot see is whether the routing actually happened — it fetches the
+PR body, never the labels — so the verdict is now recorded loudly in the reason and
+in the log (`receipt_verdict_value`, `receipt_ts`) instead of being silently
+equivalent to GREEN. Filed as **XOS-471** rather than guessed at.
+
+### A malformed receipt earns its own HOW
+
+Marker present but block malformed is a different situation from no receipt, and it
+has a different remedy: the author ran something, and the block is what is wrong.
+It now says so, and names the required field order.
+
+### Verification
+
+Five tests, each **observed RED against the unfixed handler before the fix was
+written**. One was vacuous on the first attempt — its stray verdict line carried
+trailing text, which the old end-of-line-anchored pattern never matched, so it
+passed against the very code it was meant to indict. That is the fourth time this
+session a criterion was written against intent instead of the before-state, which
+is why the red-first step is not optional.
+
+Four mutants killed: loose check restored (3 fail), first-match instead of
+newest-ts (1 fail), RED suffix dropped (1 fail), generic message for malformed
+blocks (1 fail). 22/22 in this gate, **159/159 across all seven test files** — a
+count that itself required naming every path, because a bare `bun test` collects
+one file of seven (**XOS-472**).
+
+---
+
 ## [2.1.0] - 2026-12-10 - Stage 5.8 becomes mandatory, hostile, and countable
 
 Anand: *"i think sandbox testing must be mandatory so that i know it works on
