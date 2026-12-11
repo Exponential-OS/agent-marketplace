@@ -600,13 +600,36 @@ If the rerun fails because of the simplify patch, discard the simplify patch and
 
 ---
 
-## Stage 5.8 — Plugin / skill sandbox-install + turn-on verification — CONDITIONAL
+## Stage 5.8 — Plugin / skill sandbox-install + turn-on verification — MANDATORY for plugin-class artifacts
 
-Run after Stage 5.7 is green and before Stage 6. **Fires by SHIPPED-ARTIFACT-CLASS, not path-glob:** any change whose shipped artifact is a plugin, skill, or engine, OR that touches a shared `install.sh`, `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json`, or a vendor path. Plain app/code/config work → skip to Stage 6.
+Run after Stage 5.7 is green and before Stage 6. **Fires by SHIPPED-ARTIFACT-CLASS, not path-glob:** any change whose shipped artifact is a plugin, skill, or engine, OR that touches a shared `install.sh`, `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json`, or a vendor path. For those, this stage is **MANDATORY and not waivable** — it is the only gate in this pipeline that has ever caught a cross-machine defect, and the thing it protects (a paying user's first install) has no later gate behind it. Plain app/code/config work with no distributable artifact → skip to Stage 6.
 
 **Why:** "merged" ≠ "activated." A plugin can pass tests, merge, and even install, yet fail to actually TURN ON — the skill doesn't activate, the engine entrypoint throws, a hook doesn't fire, or the version-consistency gate rejects it at install. That failure is invisible until a user installs it — the exact defect that killed codi (source at 4.30.0, vendored/installed at 4.27.0, statusline stale; nobody caught it until a human saw codi dead). This stage moves that discovery left of the user.
 
-**Step 1 — sandbox install (ISOLATED, never the live env).** Install the just-built plugin into a throwaway sandbox: a temp `HOME` and temp `CLAUDE_PLUGIN_DATA` exported for the subprocess only. NEVER install into the live `~/.claude` from the pipeline. Confirm the install completes with zero errors (version-consistency, manifest parse, file layout).
+**Step 1 — sandbox install into a HOSTILE environment, never merely an isolated one.**
+
+Anand, 2026-12-10: *"sandbox testing must be mandatory so that i know it works on other machines than just mine."* That is a stronger requirement than isolation, and the difference is the whole point of this revision. A temp `HOME` proves the install does not touch your real one. It does **not** prove the plugin works for someone who is not you — because your shell still has your variables, your `PATH` still has your shims, and your disk still has the directories the plugin quietly assumes.
+
+Three defects found on 2026-12-10 that a merely-isolated sandbox would have passed:
+
+| defect | what a hostile sandbox would have caught it with |
+| -- | -- |
+| a README shipping `anand-career-os/…`, then `$CAREER_HOME/…` | **no `*_HOME` custom vars in the env** |
+| `install.sh` fetching from `raw.githubusercontent` | **no network** — Codex's DNS-less sandbox caught this *by accident* |
+| `~/.superset/bin/gemini`, a shim that exits 127 | **a minimal `PATH`** |
+
+So the sandbox env is **scrubbed, not inherited**:
+
+```
+HOME=<temp>                 CLAUDE_PLUGIN_DATA=<temp>
+PATH=/usr/bin:/bin          # no ~/.local/bin, no ~/.superset/bin, no brew shims
+unset every *_HOME / *_ROOT / *_DIR custom var (keep only host-provided CLAUDE_*)
+unset every *_API_KEY       # an install must never need one
+```
+
+Run the install twice: **once with network, once without.** An install that needs the network to place files it already ships is a packaging bug, and it is invisible on a developer machine that always has network.
+
+NEVER install into the live `~/.claude` from the pipeline.
 
 **Step 2 — turn-on verify INSIDE the sandbox.** Prove the artifact ACTIVATES, not merely name-resolves:
 - **skill:** it must ACTIVATE on its trigger (produce its behavior / load its body), not just appear in a registry listing.
@@ -615,7 +638,19 @@ Run after Stage 5.7 is green and before Stage 6. **Fires by SHIPPED-ARTIFACT-CLA
 
 **Step 3 — FAIL-HARD.** If the sandbox install fails OR the artifact does not turn on, BLOCK: return to Stage 4, fix, rerun Stage 5 → 5.5/5.6/5.7 as applicable, then rerun 5.8. Do NOT advance to Stage 6 on a plugin that installed but did not activate. Sandbox unavailable ⇒ BLOCK (no silent skip) — same contract as the other fail-hard gates.
 
-**Output:** a one-line turn-on receipt (artifact-class · sandbox path · activated=yes) carried into the Stage 6 review and the PR body.
+**Output — COUNTS, never a boolean.** `activated=yes` is a sentence, and a sentence is what a gate accepts when it cannot tell. `install.sh` shipped **8 of the 13 skills** co-dialectic contains and printed success; "activated=yes" would have been true, because *something* activated. The receipt is therefore arithmetic:
+
+```
+5.8  sandbox=<temp path>  network=off|on
+     skills_shipped=<n>   skills_installed=<n>   MUST BE EQUAL
+     hooks_registered=<n> hooks_fired=<n>        MUST BE EQUAL
+     entrypoints_run=<n>  entrypoints_ok=<n>     MUST BE EQUAL
+     env_scrubbed=yes     personal_paths_found=0
+```
+
+Any inequality BLOCKS, and so does a missing count — an absent number is not a pass. `personal_paths_found` greps the installed tree for a home-directory path or a `*_HOME` reference, which is the check that would have stopped three separate things today.
+
+Carried into the Stage 6 review and the PR body.
 
 ---
 

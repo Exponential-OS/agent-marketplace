@@ -1,3 +1,61 @@
+## [2.1.0] - 2026-12-10 - Stage 5.8 becomes mandatory, hostile, and countable
+
+Anand: *"i think sandbox testing must be mandatory so that i know it works on
+other machines than just mine."*
+
+Stage 5.8 is the **only gate in this pipeline that has ever caught a cross-machine
+defect** — it found an installer shipping 8 of 13 skills. Three changes make it
+earn that position instead of being the stage that happened to catch one thing.
+
+### 1. Mandatory, not CONDITIONAL, for plugin-class artifacts
+
+Still fires by shipped-artifact-class, but for a plugin / skill / engine, or a
+change to `install.sh` / a manifest / a vendor path, it is **not waivable**. The
+thing it protects — a paying user's first install — has no later gate behind it.
+
+### 2. HOSTILE environment, not merely isolated
+
+A temp `HOME` proves the install does not touch yours. It does **not** prove the
+plugin works for someone who is not you: your shell still has your variables,
+your `PATH` still has your shims, your disk still has the directories the plugin
+quietly assumes. Three defects from 2026-12-10 that an isolated sandbox passes:
+
+| defect | what catches it |
+| -- | -- |
+| a README shipping `anand-career-os/…`, then `$CAREER_HOME/…` | no `*_HOME` custom vars in the env |
+| `install.sh` fetching from `raw.githubusercontent` | **no network** — Codex's DNS-less sandbox caught this by accident |
+| `~/.superset/bin/gemini`, a shim that exits 127 | a minimal `PATH` |
+
+So the env is scrubbed, not inherited, and the install runs **twice — once with
+network, once without.** An install that needs the network to place files it
+already ships is a packaging bug invisible on any developer machine.
+
+**This change found a real defect on its first run**: co-dialectic's
+`session-state.ts` resolved its workspace through `CAREER_HOME` — career
+intelligence's variable, read by the standalone AGPL kernel. Fixed in codi 5.1.0.
+
+### 3. The receipt is arithmetic, not a boolean
+
+`activated=yes` is a sentence, and a sentence is what a gate accepts when it
+cannot tell. The 8-of-13 installer would have passed it, because *something*
+activated. Now:
+
+```
+5.8  sandbox=<path>  network=off|on
+     skills_shipped=n  skills_installed=n   MUST BE EQUAL
+     hooks_registered=n hooks_fired=n       MUST BE EQUAL
+     entrypoints_run=n entrypoints_ok=n     MUST BE EQUAL
+     env_scrubbed=yes  personal_paths_found=0
+```
+
+Any inequality BLOCKS, and **a missing count blocks too** — an absent number is
+not a pass. Minor rather than major because Stage 5.8 already said FAIL-HARD and
+"prove it ACTIVATES"; counts make the existing requirement checkable rather than
+adding a new one.
+
+Tracked as part of XOS-461 (a stage is not green without machine-parseable
+evidence it ran).
+
 ## [2.0.0] - 2026-12-10 - Stage 3.5 rebuilt on the evaluator's own mechanisms
 
 **BREAKING.** 1.13.0's Stage-3.5 receipt contract is withdrawn. Anything written
