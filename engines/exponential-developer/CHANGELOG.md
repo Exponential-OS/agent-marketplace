@@ -1,3 +1,118 @@
+## [2.0.0] - 2026-12-10 - Stage 3.5 rebuilt on the evaluator's own mechanisms
+
+**BREAKING.** 1.13.0's Stage-3.5 receipt contract is withdrawn. Anything written
+against `base_rev`, `suite_digest`, `cases_new`, `new_result`, `existing_result`,
+`red_cause`, `pre_build` or the `applicability_3_5*` fields is now wrong.
+
+### Why a major, one day after 1.13.0
+
+1.13.0 specified Stage 3.5 against the FIRST PARAGRAPH of `claude plugin eval --help`.
+Reading the option list changes the design completely:
+
+| 1.13.0 invented | the tool already had |
+| -- | -- |
+| `baseline_delta_3_5b` + a bespoke with-skill-vs-baseline agent team | `--ablation with-without`, **the default** |
+| a receipt table with FAIL conditions at two stages | `--threshold <0..1>`, exits 1 below the bar |
+| "is a machine-readable result available?" — filed UNVERIFIED as XOS-460 q3 | `--json [path]` |
+| hand-written case format | `claude plugin eval init --bare` |
+
+Nine cross-family jury passes found roughly forty-five real defects in that
+invented receipt, including the same wrong-artifact bug twice in different
+costumes, a `cases_new == 0` loophole in the gate built to close pass-over-nothing,
+a tie-passes-the-gate condition, and a boolean-precedence hole letting a waiver of
+one half bypass the other. **Nearly all of it evaporates**, because the question the
+whole apparatus existed to answer is one line:
+
+> **`delta > 0` is the gate. Not score.**
+
+A case both arms pass measures nothing about the plugin, however high it scores.
+That check is now automatic on every run, with nothing to keep in sync, and the
+gate is the tool's own exit code instead of a contract an agent is asked to honour.
+
+### Also in 3.5: what the first real suite cost us to learn
+
+Measured building the first `evals/` suite in any of our repos — the count across
+all four was 0, 0, 0, 0.
+
+- **Cases must need a CAPABILITY, not an opinion.** Two first drafts scored
+  identically on both arms, because having a sensible opinion requires no plugin.
+- **`allowed_tools` frontmatter does NOT grant a gated tool** — the operator must
+  pass `--allow-tools`. A case listing `Bash` ran with no shell and died on
+  `max_turns` hunting a cache.
+- **A Bash-granting eval needs a symlink-free Docker credential store.** On Docker
+  Desktop, `~/.docker` holds ~30 symlinks the installer creates, and starting
+  Docker does not help — verified.
+- ⚠ **that refusal is recorded PER-RUN in the JSON** (`turns: 0`, `costUsd: 0`) and
+  is **not printed** — the run still says `Wrote …json`. Read the per-run `error`,
+  never the log tail. A run that did nothing looks exactly like one that
+  succeeded, which is this pipeline's defining failure mode surfacing inside its
+  own newest gate.
+- **Cost is real:** $0.75–$2.88 per 3-case suite. `--case` narrows; `--max-cost-usd`
+  caps.
+- **Always `--no-publish`** — the HTML report can publish to claude.ai.
+
+### Stage 5.7
+
+Reruns Stage 3.5 against the built candidate under the same bar. A delta that fell
+to 0 between the two runs means implementation or the Stage-5.6 simplify pass
+eroded the plugin's advantage with nothing failing — exactly what a rerun is for.
+
+### Migration
+
+Replace any Stage-3.5 receipt block with the three lines in the stage, run the
+tool with `--threshold` and `--json`, and delete or rewrite any case whose delta is
+not positive. Carrying such a case means paying for a run that cannot fail.
+
+XOS-460 narrows accordingly: a handler still has value for parsing `--json` and
+enforcing `delta > 0` per case, but it no longer needs to define or validate a
+bespoke schema.
+
+## [1.13.1] - 2026-12-10 - first full-repo simplify pass, behavior-preserving
+
+Anand: *"go, do full simplify on those 2 plugins."* This is the standalone
+whole-repo pass that 1.13.0's Stage 5.6 specified — its own ticket, its own PR,
+nothing else in it, which is the condition that makes a cleanup diff reviewable.
+
+**Instrument: `codex-single-pass`.** Named because 1.13.0 requires it. `/simplify`
+is a built-in slash command and this agent has no way to invoke one, so the
+documented fallback ran: Codex over the plugin with the behavior-preserving
+constraint, each file's suite re-run immediately after its edit.
+
+**10 files, 28 insertions, 80 deletions (net -52).**
+
+| File | Change |
+| -- | -- |
+| `rules/cost-routing-gate/handler.ts` | redundant cwd flag, boolean check, stale comment |
+| `rules/design-review-gate/handler.ts` | inlined forwarding helpers, simplified option skipping |
+| `rules/sdlc-worktree-isolation/handler.ts` | redundant option-prefix checks, equality wrapper, unreachable fallback |
+| `rules/ship-feature-gate/handler.ts` | forwarding wrappers, redundant option check |
+| `rules/ship-feature-publish-gate/handler.ts` | reuse existing object guard; drop redundant casts and a type alias |
+| `skills/ship-feature/design-review/run.ts` | duplicate verdict-state flag, one-caller helper |
+| 4× `rules/*/WATCH.ts` | unused constants, redundant substring checks |
+
+**Before/after, measured rather than asserted — identical per-suite:**
+
+```
+cost-routing-gate 20 · design-review-gate 8 · sdlc-work-claim 9
+sdlc-worktree-isolation 17 · ship-feature-gate 17
+ship-feature-publish-gate 26 · design-review/run 57     TOTAL 154 pass / 0 fail
+```
+
+Verified independently of the builder's own report: all 7 suites re-run by path
+(`bun test "./<path>"` — bare `bun test` discovers none of the `tests.ts` files
+and exits 0, so it can never be the evidence), all 10 touched files re-built, no
+`*.test.ts` or `tests.ts` touched, and no model literal introduced.
+
+Builder reported **zero discarded changes** — every edit's suite passed
+immediately. Worth recording, because the discard list is normally the most
+informative part of a cleanup report: it shows what the tests actually protect.
+Nothing discarded here means nothing it tried crossed a pinned behavior.
+
+`bun run check` (eslint) is deliberately NOT used as the before/after gate: the
+repo's own CI comment documents it as red today with 4 known findings, two of
+them measured false positives. An already-red check cannot witness a
+behavior-preserving claim.
+
 ## [1.13.0] - 2026-12-10 - Stage 3.5 gains the official grader; Stage 5.6 stops lying about its instrument
 
 Anand: "is there a call to 'simplify' command used in ship feature... it may help catch

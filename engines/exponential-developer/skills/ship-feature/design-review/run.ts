@@ -261,10 +261,6 @@ export function resolveReviewerCandidates(env: Record<string, string | undefined
     : [...DEFAULT_MODEL_LADDER];
 }
 
-function advancesLadder(reason: UnreachableReason | undefined): boolean {
-  return reason === "nonzero_exit";
-}
-
 function here(): string {
   return dirname(fileURLToPath(import.meta.url));
 }
@@ -478,8 +474,8 @@ function boolFromObject(obj: Record<string, unknown>, keys: string[]): boolean {
 
 function pathsFromUnknown(value: unknown): string[] {
   if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
-  if (!asObject(value)) return [];
-  const obj = value as Record<string, unknown>;
+  const obj = asObject(value);
+  if (!obj) return [];
   const paths: string[] = [];
   for (const key of ["paths", "files", "added", "modified", "removed", "migrated"]) {
     paths.push(...pathsFromUnknown(obj[key]));
@@ -705,7 +701,7 @@ async function callPrimaryReviewer(
   options: RunOptions,
   candidates: string[],
   budget: ReviewBudget
-): Promise<{ verdict: StructuredVerdict | null; result: ReviewerCliResult | null; unreachable: boolean; modelsTried: string[] }> {
+): Promise<{ verdict: StructuredVerdict | null; result: ReviewerCliResult | null; modelsTried: string[] }> {
   const modelsTried: string[] = [];
   let lastResult: ReviewerCliResult | null = null;
   for (const model of candidates) {
@@ -724,10 +720,10 @@ async function callPrimaryReviewer(
       });
       lastResult = { ...result, model: result.model ?? modelsTried.at(-1) };
       const parsed = result.ok ? parseStructuredVerdict(result.stdout) : null;
-      if (parsed) return { verdict: parsed, result: lastResult, unreachable: false, modelsTried };
+      if (parsed) return { verdict: parsed, result: lastResult, modelsTried };
       if (result.ok && attempt === 1) continue;
-      if (!advancesLadder(unreachableDetails(result).reason) || candidates.length === 1) {
-        return { verdict: null, result: lastResult, unreachable: true, modelsTried };
+      if (unreachableDetails(result).reason !== "nonzero_exit" || candidates.length === 1) {
+        return { verdict: null, result: lastResult, modelsTried };
       }
       break;
     }
@@ -735,7 +731,6 @@ async function callPrimaryReviewer(
   return {
     verdict: null,
     result: lastResult,
-    unreachable: true,
     modelsTried,
   };
 }
@@ -890,7 +885,7 @@ export async function runDesignReview(specPathInput: string, options: RunOptions
   const primaryModel = resolvePrimaryReviewerModel(options.env);
   const primary = await callPrimaryReviewer(prompt, options, resolveReviewerCandidates(options.env), budget);
 
-  if (primary.unreachable || !primary.verdict) {
+  if (!primary.verdict) {
     const record = writeRecord(specPath, sidecarPath, {
       verdict: "UNREACHABLE",
       ...unreachableDetails(primary.result),

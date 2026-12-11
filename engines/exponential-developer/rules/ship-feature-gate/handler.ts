@@ -238,10 +238,6 @@ function executableIndex(clause: string[]): number {
   return i;
 }
 
-function baseCommand(token: string): string {
-  return basename(token);
-}
-
 function isShipCommandName(command: string): boolean {
   return /^ship-[A-Za-z0-9_.-]+$/.test(command);
 }
@@ -256,7 +252,6 @@ function runnerShips(command: string, args: string[]): boolean {
 function skipOption(args: string[], index: number, optionsWithValue: Set<string>): number {
   const arg = args[index];
   if (optionsWithValue.has(arg)) return index + 2;
-  if (Array.from(optionsWithValue).some((option) => arg.startsWith(option + "="))) return index + 1;
   return index + 1;
 }
 
@@ -309,11 +304,6 @@ function isMainPush(args: string[]): boolean {
   const positional = pushPositionals(args);
   if (positional.length < 2) return false;
   return positional.slice(1).some(isMainRefspec);
-}
-
-function ghCommandPair(args: string[]): [string | null, string | null] {
-  const parsed = ghCommandTail(args);
-  return [parsed.group, parsed.subcommand];
 }
 
 function ghCommandTail(args: string[]): { group: string | null; subcommand: string | null; tail: string[] } {
@@ -377,7 +367,7 @@ export function classifyShippingCommand(command: string, cwd: string): ShippingM
   for (const clause of clauses) {
     const execIndex = executableIndex(clause);
     if (execIndex >= clause.length) continue;
-    const exec = baseCommand(clause[execIndex]);
+    const exec = basename(clause[execIndex]);
     const args = clause.slice(execIndex + 1);
 
     if (isShipCommandName(exec)) {
@@ -387,7 +377,7 @@ export function classifyShippingCommand(command: string, cwd: string): ShippingM
       return { kind: "shipping", shipping: true, target: cwd, reason: exec + " run " + args[args.findIndex((arg) => arg === "run") + 1] };
     }
     if (exec === "gh") {
-      const [group, subcommand] = ghCommandPair(args);
+      const { group, subcommand } = ghCommandTail(args);
       if (group === "pr" && subcommand === "create") {
         return { kind: "shipping", shipping: true, target: cwd, reason: "gh pr create" };
       }

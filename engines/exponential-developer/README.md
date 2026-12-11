@@ -27,7 +27,7 @@ in whichever session happened to notice them.
 
 | | |
 |---|---|
-| **Where ownership is recorded** | `anand-career-os/AGENT_STATUS.yaml` → `agents.exponential-developer`, anchored by Linear **XOS-412** |
+| **Where ownership is recorded** | `$CAREER_HOME/AGENT_STATUS.yaml` → `agents.exponential-developer`, anchored by Linear **XOS-412** |
 | **How to report a finding** | Linear team **XOS**, label **`exponential-developer`**, **and assign it** |
 | **Why "and assign it"** | The coordination BUS queries `viewer.assignedIssues` with no label filter. A labelled-but-unassigned finding is invisible to the owner. XOS-417 sat unseen for three days exactly this way. |
 

@@ -245,17 +245,6 @@ function executableIndex(clause: string[]): number {
   return i;
 }
 
-function baseCommand(token: string): string {
-  return basename(token);
-}
-
-function skipOption(args: string[], index: number, optionsWithValue: Set<string>): number {
-  const arg = args[index];
-  if (optionsWithValue.has(arg)) return index + 2;
-  if (Array.from(optionsWithValue).some((option) => arg.startsWith(option + "="))) return index + 1;
-  return index + 1;
-}
-
 function parseGitInvocation(args: string[]): GitInvocation {
   const optionsWithValue = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
   for (let i = 0; i < args.length; ) {
@@ -266,7 +255,7 @@ function parseGitInvocation(args: string[]): GitInvocation {
       break;
     }
     if (token.startsWith("-")) {
-      i = skipOption(args, i, optionsWithValue);
+      i += optionsWithValue.has(token) ? 2 : 1;
       continue;
     }
     return { subcommand: token, args: args.slice(i + 1) };
@@ -348,7 +337,7 @@ export function classifyBuildCommand(command: string, cwd: string, options: Proc
   for (const clause of clauses) {
     const execIndex = executableIndex(clause);
     if (execIndex >= clause.length) continue;
-    const exec = baseCommand(clause[execIndex]);
+    const exec = basename(clause[execIndex]);
     const args = clause.slice(execIndex + 1);
 
     if (exec === "codex" && args[0] === "exec") {

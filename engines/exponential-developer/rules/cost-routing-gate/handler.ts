@@ -50,7 +50,6 @@ interface NormalizedInput {
   command: string;
   filePath: string | null;
   cwd: string | null;
-  cwdProvided: boolean;
 }
 
 interface StatLike {
@@ -168,7 +167,6 @@ function normalizeInput(raw: HandlerInput): NormalizedInput {
     command,
     filePath,
     cwd: cwdRaw,
-    cwdProvided: cwdRaw !== null,
   };
 }
 
@@ -253,8 +251,6 @@ export function activeMarkers(options: ProcessOptions = {}): ActiveMarker[] {
 function scopedMarkers(markers: ActiveMarker[], options: ProcessOptions, fs: FileSystemLike): ScopedMarker[] {
   const scopes: ScopedMarker[] = [];
   for (const marker of markers) {
-    // sdlc-work-claim's local marker currently stores ticket/session/branch/started
-    // only. It can prove freshness, but blocking still requires an explicit scope.
     for (const field of ["worktree", "cwd", "repo"] as const) {
       const value = cleanString(marker.data[field]);
       if (!value) continue;
@@ -270,7 +266,7 @@ function scopedMarkers(markers: ActiveMarker[], options: ProcessOptions, fs: Fil
 
 function isInsidePath(root: string, target: string): boolean {
   const rel = relative(root, target);
-  return rel === "" || (rel !== "" && !rel.startsWith("..") && !isAbsolute(rel));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
 function relativeInRoot(root: string, target: string): string {
@@ -375,7 +371,7 @@ function processBash(input: NormalizedInput, markers: ActiveMarker[], options: P
   if (!input.command.trim()) {
     return finish(pass("", "Bash payload has no command"), options, { tool: input.tool, cwd: input.cwd ?? "" });
   }
-  if (!input.cwdProvided || !input.cwd) {
+  if (!input.cwd) {
     return finish(pass("", "Bash cwd absent; deploy-loop gate fails open by design"), options, { tool: input.tool });
   }
 

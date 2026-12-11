@@ -110,8 +110,6 @@ export interface ProcessOptions {
   sessionId?: string;
 }
 
-type FileSystemLike = FsOps;
-
 interface FsOps {
   exists(path: string): boolean;
   readText(path: string): string;
@@ -280,7 +278,7 @@ function nestedVersionFromObject(value: Record<string, unknown>): string | null 
 }
 
 function versionFromVersionEntry(item: unknown): string | null {
-  return isObjectValue(item) ? versionFromObject(item as Record<string, unknown>) : cleanVersion(item);
+  return isObjectValue(item) ? versionFromObject(item) : cleanVersion(item);
 }
 
 interface VersionFieldResult {
@@ -328,15 +326,14 @@ function versionFromObject(value: Record<string, unknown>): string | null {
 function versionFromUnknown(value: unknown): string | null {
   const direct = cleanVersion(value);
   if (direct) return direct;
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return versionFromObject(value as Record<string, unknown>);
+  if (!isRecord(value)) return null;
+  return versionFromObject(value);
 }
 
 function nameFromUnknown(value: unknown): string | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const obj = value as Record<string, unknown>;
+  if (!isRecord(value)) return null;
   for (const key of NAME_KEYS) {
-    const name = cleanString(obj[key]);
+    const name = cleanString(value[key]);
     if (name) return name;
   }
   return null;
@@ -367,7 +364,7 @@ function collectContainerEntries(container: unknown, map: Map<string, string>): 
     // the path -- the gate had never successfully resolved a catalog to misparse.
     if (key.startsWith("$")) continue;
     addMarketplaceEntry(map, key, versionFromUnknown(value));
-    if (value && typeof value === "object" && !Array.isArray(value)) {
+    if (isRecord(value)) {
       addMarketplaceEntry(map, nameFromUnknown(value), versionFromUnknown(value));
     }
   }
@@ -378,10 +375,9 @@ export function marketplaceVersionsFromJson(text: string): Map<string, string> {
   const map = new Map<string, string>();
 
   collectContainerEntries(parsed, map);
-  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-    const obj = parsed as Record<string, unknown>;
+  if (isRecord(parsed)) {
     for (const key of ["plugins", "entries", "items", "catalog", "marketplace"]) {
-      if (key in obj) collectContainerEntries(obj[key], map);
+      if (key in parsed) collectContainerEntries(parsed[key], map);
     }
   }
 
@@ -573,7 +569,7 @@ export interface SessionLiveness {
  */
 export function readSessions(
   dir: string,
-  fs: FileSystemLike,
+  fs: FsOps,
   now: number,
   opts: { maxAgeMs?: number; alwaysInclude?: string | null } = {},
 ): { sessions: SessionState[]; skipped: number } {

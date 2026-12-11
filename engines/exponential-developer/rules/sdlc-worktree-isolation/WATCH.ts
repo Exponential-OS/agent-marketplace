@@ -15,7 +15,6 @@ import { spawnSync } from "child_process";
 
 const SLUG = "sdlc-worktree-isolation";
 const HERE = dirname(fileURLToPath(import.meta.url));
-const TESTS = join(HERE, "tests.ts");
 const SETTINGS_PATHS = [
   join(homedir(), ".claude", "settings.json"),
   join(homedir(), ".claude", "settings.local.json"),
@@ -39,7 +38,7 @@ function hookRegistered(): boolean {
   for (const path of SETTINGS_PATHS) {
     if (!existsSync(path)) continue;
     const text = readFileSync(path, "utf8");
-    if (text.includes(SLUG) || text.includes("sdlc-worktree-isolation/handler.ts")) hits.push(path);
+    if (text.includes(SLUG)) hits.push(path);
   }
   console.log(`2. HOOK         : ${hits.length > 0 ? "registered in " + hits.join(", ") : "not registered in checked Claude settings"}`);
   return hits.length > 0;

@@ -311,14 +311,6 @@ function parseGitInvocation(args: string[], cwd?: string): GitInvocation {
     "--exec-path",
     "--super-prefix",
   ]);
-  const skipValuePrefixes = [
-    "--config-env=",
-    "--git-dir=",
-    "--work-tree=",
-    "--namespace=",
-    "--exec-path=",
-    "--super-prefix=",
-  ];
 
   for (let i = 0; i < args.length; i++) {
     const token = args[i];
@@ -333,9 +325,6 @@ function parseGitInvocation(args: string[], cwd?: string): GitInvocation {
     }
     if (skipValueOptions.has(token)) {
       i++;
-      continue;
-    }
-    if (skipValuePrefixes.some((prefix) => token.startsWith(prefix))) {
       continue;
     }
     if (token.startsWith("-")) {
@@ -503,16 +492,12 @@ function block(target: string, reason: string, primaryRepo: string): HandlerOutp
   return { verdict: "BLOCK", target, reason, message: messageForBlock(primaryRepo) };
 }
 
-function samePath(a: string, b: string): boolean {
-  return a === b;
-}
-
 function normalizeInput(raw: HandlerInput): { command: string; cwd: string } {
   const directCommand = typeof raw.command === "string" ? raw.command : undefined;
   const directCwd = typeof raw.cwd === "string" ? raw.cwd : undefined;
   const toolInput = (raw.tool_input ?? raw.input ?? {}) as { command?: unknown; cwd?: unknown };
   const command = directCommand ?? (typeof toolInput.command === "string" ? toolInput.command : "");
-  const cwd = directCwd ?? (typeof toolInput.cwd === "string" ? toolInput.cwd : "") ?? process.cwd();
+  const cwd = directCwd ?? (typeof toolInput.cwd === "string" ? toolInput.cwd : "");
   return { command, cwd: cwd || process.cwd() };
 }
 
@@ -558,7 +543,7 @@ export function processInput(raw: HandlerInput, options: ProcessOptions = {}): H
   for (const item of evaluated) {
     if (item.classification.kind === "read-only") continue;
     for (const primary of primaryRepos) {
-      if (samePath(item.target, primary)) {
+      if (item.target === primary) {
         const output = block(item.target, item.classification.reason, primary);
         log(output, options);
         return output;
