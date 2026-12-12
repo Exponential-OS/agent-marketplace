@@ -1,0 +1,16 @@
+{
+  "_deliberately_unwired": {
+    "ship-feature-gate": {
+      "reason": "Blocks git push origin main in personal-data workspaces without repo scoping; wiring before the scoping fix would ship an active blocker to every customer.",
+      "ticket": "XOS-376 / XOS-364"
+    },
+    "cost-routing-gate": {
+      "reason": "Pending the hook-versus-call-site decision; activation remains human-gated in SKILL.md.",
+      "ticket": "XOS-477"
+    },
+    "design-review-gate": {
+      "reason": "Pending the hook-versus-call-site decision; Gate-A.7 uses skills/ship-feature/design-review/run.ts and an in-pipeline gate call; hook activation remains human-gated.",
+      "ticket": "XOS-477"
+    }
+  }
+}

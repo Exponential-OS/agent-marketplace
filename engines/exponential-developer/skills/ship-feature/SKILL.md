@@ -463,6 +463,16 @@ Required:
 - lint/typecheck/build green when present
 - no unrelated changes
 
+Before accepting Stage 5, verify this plugin's rule reachability (including this gate itself):
+
+```bash
+bun run "${CLAUDE_PLUGIN_ROOT}/rules/gate-wire-coverage/handler.ts"
+```
+
+Bash shared-checkout protection requires Bun and is skipped without it; SessionStart warns when Bun is absent on startup, resume, and clear.
+
+An uncovered handler or invalid deferral exits 1 and blocks progression. `hooks/hooks.json` wires the bundled `rules/sdlc-worktree-isolation/handler.ts` at PreToolUse for **Bash only** — that handler reads `tool_input.command` and has no direct-write (`file_path`) path, so it is strictly narrower than the cyborg copy a maintainer may already have wired. Do NOT treat the bundled copy as a replacement for a broader externally-wired one until XOS-475 ports direct-write protection; coverage here means reachable, not equivalent.
+
 Any failure returns to Stage 4 until green.
 
 ---
@@ -810,6 +820,13 @@ Run only after Stage 8 merge/deploy is confirmed. For human-merge PRs, this fire
 Detect the artifact class from the merged diff and run every matching recipe. Each recipe must include a LOUD skew check before PASS; stale activation is `RED`, not "done".
 
 - **plugin / skill / engine** (`plugins/**`, `skills/**`, `engines/**`, `.claude-plugin/**`) — PUBLISH: vendor the merged `origin/main` source into the marketplace (`git archive` merged main → `agent-marketplace/engines/<plugin>/`), bump `agent-marketplace/.claude-plugin/marketplace.json`, and push. BROADCAST: post the bus bulletin (Linear comment / AGENTS) with `<plugin>@<new-version>`, reinstall path, and what changed. ENSURE: carry `requires_reload: <plugin>@<new-version>` so sessions run `claude plugin marketplace update xos && claude plugin update <plugin>@xos`, **then `/reload-plugins`** in the session — `/reload-plugins` is a slash command, not shell, so it cannot be `&&`-chained. **Do NOT prescribe `claude plugin install` for an already-installed plugin**: verified 2026-12-11 against a real 2.1.0→2.2.0 skew, it printed "already installed", exited 0, and left the install path on the old version, so a session that obeyed stayed stale. `claude plugin update` re-points an existing install; `claude plugin install <plugin>@xos` is correct only when the plugin is MISSING entirely. Qualify with `@xos` — a bare name is ambiguous across marketplaces; run `bun run ${CLAUDE_PLUGIN_ROOT}/rules/ship-feature-publish-gate/handler.ts` for `<plugin>` or `all` and treat any `⚠ STALE` line as the loud reload block until remediated.
+
+  The publish skew check is a real invocation, not advice — run it for `<plugin>` or `all`
+  and treat any `⚠ STALE` line as a block until remediated:
+
+  ```bash
+  bun run "${CLAUDE_PLUGIN_ROOT}/rules/ship-feature-publish-gate/handler.ts" all
+  ```
 - **cyborg substrate** (`constitution/**`, `.githooks/**`, `rules/**`) — PUBLISH: push `origin/main`. BROADCAST: file a bus delegation to the CYBORG AGENT with the merged SHA and changed substrate paths. ENSURE: the CYBORG AGENT runs the shared `~/cyborg` primary-sync (`stash` + `pull`) and reports the shared primary HEAD. The xos pipeline ROUTES this lane only; it never syncs the shared primary itself. Skew check: delegation stays loud until shared primary HEAD equals `origin/main`.
 - **workspace settings/config** (MCP, `workspace.manifest.yaml`) — PUBLISH: edit the manifest as the root of truth. BROADCAST: publish the manifest version/hash and impacted agents/tools. ENSURE: run `sync.sh` to compile and propagate to every agent + tool. Skew check: generated target hashes/versions must match the manifest or list each stale target loudly.
 - **SaaS / web product** — PUBLISH: the Stage-8 deploy. BROADCAST: deploy id, expected build/client-bundle version, flags, and migrations. ENSURE: cache/CDN bust, client bundle version-bump, client reload path (service-worker update / "new version" prompt), feature-flag flip, and migration applied. VERIFY a live user receives the new version, not a cached old bundle. Skew check: live build id/bundle version/flag/migration state must match expected or list the stale surface loudly.

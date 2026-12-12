@@ -18,7 +18,7 @@
  *
  * Exit:
  *   0 PASS
- *   1 BLOCK or handler error
+ *   0 hook-mode BLOCK (deny JSON); 1 argv-mode BLOCK or handler error
  */
 
 import { appendFileSync, existsSync, readFileSync, realpathSync } from "fs";
@@ -561,14 +561,12 @@ export function processInput(raw: HandlerInput, options: ProcessOptions = {}): H
 
 function hookBlockOutput(output: HandlerOutput): Record<string, unknown> {
   return {
-    ...output,
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
       permissionDecisionReason: output.message,
     },
-    decision: "block",
-    type: "error",
+    systemMessage: "Blocked shared-checkout mutation. Create a per-session checkout with git worktree add, then retry there.",
   };
 }
 
@@ -576,7 +574,7 @@ function emit(output: HandlerOutput, mode: "direct" | "hook"): void {
   if (mode === "hook" && output.verdict === "BLOCK") {
     process.stdout.write(JSON.stringify(hookBlockOutput(output)) + "\n");
   } else {
-    process.stdout.write(JSON.stringify(output) + "\n");
+    process.stdout.write(JSON.stringify(mode === "hook" ? {} : output) + "\n");
   }
   if (output.verdict === "BLOCK") process.stderr.write(output.message + "\n");
 }
@@ -614,7 +612,15 @@ async function main(): Promise<void> {
 
   const output = processInput(input);
   emit(output, mode);
-  process.exit(output.verdict === "BLOCK" ? 1 : 0);
+  if (output.verdict !== "BLOCK") process.exit(0);
+  // XOS-478: exit 1 is a NON-BLOCKING PreToolUse error — the host discards the stdout
+  // deny JSON and runs the command anyway. Measured: this handler returned
+  // verdict=BLOCK exit=1 and never refused anything. The two contracts proven to block
+  // on a real machine are `deny JSON + exit 0` (cyborg preflight-cd-git-block.ts) and
+  // `stderr + exit 2` (cyborg destructive-git-guard). emit() already wrote the deny
+  // JSON, so hook mode takes the exit-0 route; a direct CLI caller still gets 1, which
+  // is what scripts and tests expect.
+  process.exit(mode === "hook" ? 0 : 1);
 }
 
 if (import.meta.main) {

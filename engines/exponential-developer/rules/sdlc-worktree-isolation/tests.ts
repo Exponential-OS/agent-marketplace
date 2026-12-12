@@ -151,3 +151,89 @@ test("BLOCK: subshell cd into primary applies to bare git invocation", () => {
   expect(result.verdict).toBe("BLOCK");
   expect(result.target).toBe(primary);
 });
+
+// ── XOS-478: the HOST contract, not the handler's opinion ──────────────────────
+// Every test above calls processInput() directly and asserts the verdict. All 17 of
+// them passed while this gate had never once refused a command, because exit 1 is a
+// NON-BLOCKING PreToolUse error: the host discards the stdout deny JSON and runs the
+// command. A verdict is not an enforcement. These spawn the real process.
+import { mkdirSync } from "fs";
+
+function spawnHandler(payload: unknown, home: string, direct = false) {
+  const handler = join(import.meta.dir, "handler.ts");
+  const args = direct
+    ? [process.execPath, "run", handler, JSON.stringify(payload)]
+    : [process.execPath, "run", handler];
+  const res = Bun.spawnSync(args, {
+    env: { ...process.env, HOME: home },
+    stdin: direct ? undefined : new TextEncoder().encode(JSON.stringify(payload)),
+  });
+  return { code: res.exitCode, stdout: res.stdout.toString(), stderr: res.stderr.toString() };
+}
+
+function seededShared() {
+  const home = mkdtempSync(join(tmpdir(), "xos478-home-"));
+  tempDirs.push(home);
+  mkdirSync(join(home, "cyborg"), { recursive: true });
+  return home;
+}
+
+test("HOST CONTRACT: hook-mode BLOCK exits 0 and carries permissionDecision deny", () => {
+  const home = seededShared();
+  const r = spawnHandler(
+    { tool_name: "Bash", tool_input: { command: "git commit -m x" }, cwd: join(home, "cyborg") },
+    home,
+  );
+  const parsed = JSON.parse(r.stdout);
+  expect(Object.keys(parsed).sort()).toEqual(["hookSpecificOutput", "systemMessage"]);
+  expect(parsed.systemMessage.trim().length).toBeGreaterThan(0);
+  // exit 1 here would be a silent fail-open — the whole point of XOS-478.
+  expect(r.code).toBe(0);
+  expect(parsed.hookSpecificOutput?.hookEventName).toBe("PreToolUse");
+  expect(parsed.hookSpecificOutput?.permissionDecision).toBe("deny");
+  expect(String(parsed.hookSpecificOutput?.permissionDecisionReason ?? "")).not.toBe("");
+});
+
+test("HOST CONTRACT: a BLOCK must never exit 1 in hook mode", () => {
+  const home = seededShared();
+  const r = spawnHandler(
+    { tool_name: "Bash", tool_input: { command: "git reset --hard" }, cwd: join(home, "cyborg") },
+    home,
+  );
+  expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+  expect(r.code).toBe(0);
+});
+
+test("HOST CONTRACT: direct CLI mode keeps exit 1 on BLOCK for scripts", () => {
+  const home = seededShared();
+  const r = spawnHandler(
+    { tool_name: "Bash", tool_input: { command: "git commit -m x" }, cwd: join(home, "cyborg") },
+    home,
+    true,
+  );
+  expect(JSON.parse(r.stdout).verdict).toBe("BLOCK");
+  expect(r.code).toBe(1);
+});
+
+test("HOST CONTRACT: hook-mode PASS exits 0 with no deny payload", () => {
+  const home = seededShared();
+  const r = spawnHandler(
+    { tool_name: "Bash", tool_input: { command: "git status" }, cwd: join(home, "cyborg") },
+    home,
+  );
+  const parsed = JSON.parse(r.stdout);
+  expect(parsed).toEqual({});
+  expect(parsed.systemMessage).toBeUndefined();
+  expect(r.code).toBe(0);
+  expect(parsed.hookSpecificOutput).toBeUndefined();
+});
+
+test("HOST CONTRACT: stdout contains exactly one JSON document and one terminating newline", () => {
+  const home = seededShared();
+  for (const command of ["git commit -m x", "git status"]) {
+    const r = spawnHandler({ tool_name: "Bash", tool_input: { command }, cwd: join(home, "cyborg") }, home);
+    const parsed = JSON.parse(r.stdout);
+    expect(r.stdout).toBe(JSON.stringify(parsed) + "\n");
+    expect(r.stdout.split("\n")).toHaveLength(2);
+  }
+});

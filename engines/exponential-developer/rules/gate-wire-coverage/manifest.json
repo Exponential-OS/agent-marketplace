@@ -1,0 +1,20 @@
+{
+  "name": "gate-wire-coverage",
+  "type": "gate",
+  "scope": "exponential-developer plugin",
+  "created": "2026-12-11",
+  "who": "Codex for XOS-473",
+  "why": "A handler is not live merely because its file exists; new unreachable rules must fail verification.",
+  "version": "1.0.0",
+  "status": "active",
+  "canonical": "handler.ts",
+  "enforcement": {
+    "runtime": "bun",
+    "how": "handler.ts",
+    "audit": "AUDIT.ts",
+    "watch": "WATCH.ts",
+    "tests": "tests.ts",
+    "activation": "skills/ship-feature/SKILL.md Stage 5 documented invocation",
+    "failure_exit": 1
+  }
+}

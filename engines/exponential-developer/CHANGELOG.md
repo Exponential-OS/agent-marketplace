@@ -1,3 +1,82 @@
+## [2.3.0] - 2026-12-11 - three gates were correct code wired to nothing
+
+The plugin shipped six gate handlers and no mechanism by which three of them could
+run: no `hooks/` directory, no `hooks` key in `plugin.json`. On the maintainer's
+machine enforcement appeared to exist, which is what hid it — a single PreToolUse
+hook in personal `~/.claude/settings.json`, pointing at an external copy of
+`sdlc-worktree-isolation`. A customer has neither that copy nor a hand-edited
+settings file, so for them those three gates were inert.
+
+Convention verified against primary sources: 5 official Anthropic plugins register
+hooks via `hooks/hooks.json`, and none declare them inside `plugin.json`.
+
+A cross-family jury failed the first cut of this release. The coverage check it
+added accepted `echo rules/x/handler.ts` as a wire, accepted a hook event name
+typo that never fires, accepted `ticket: "junk A-1"`, and counted an invocation
+inside an HTML comment as a call site — four ways of passing while measuring
+nothing, which is the exact defect the check exists to catch. Each was reproduced
+by seeding it, then fixed, and each now has a mutation test.
+
+
+Of the six bundled rules, four had no bundled execution path: the three gates
+described above plus the plugin’s own `sdlc-worktree-isolation` copy (the
+maintainer’s hook reached an external copy); `sdlc-work-claim` (Stage 0) and
+`ship-feature-publish-gate` (Stage 9) already had documented pipeline calls.
+This release hook-wires exactly one of those six rules: `sdlc-worktree-isolation`,
+for Bash only. The shell shim skips enforcement when Bun is absent; Bun must be
+installed to enable this protection. Direct Write/Edit protection remains XOS-475.
+
+- Host configuration in `hooks/hooks.json` contains only `description` and `hooks`.
+  Deferrals live in our separate `hooks/wire-coverage.json`; its absence means none.
+- `ship-feature-gate` remains deferred to XOS-376 / XOS-364. Activation decisions
+  for `cost-routing-gate` and `design-review-gate` belong to XOS-477.
+- The new `gate-wire-coverage` check runs at Stage 5. It requires a supported hook
+  event and manifest-declared tool matcher with a supported Bun invocation, a
+  fenced command in an actual SKILL.md entry point, or a deferral with ticket-shaped
+  references and a non-empty reason. Leading echo/true, incompatible runners,
+  quoted literal variables, suffix operators/redirections, unknown events, and
+  stale or redundant exceptions fail coverage. Handler and shim paths must be
+  plugin-root-qualified or absolute; project-CWD-relative paths fail coverage.
+- Shell shim coverage checks the complete guarded executable body. This is a
+  conservative static reachability check, not proof that a host fired the hook.
+  Mutation tests also exercise runtime behavior with and without Bun. The shared
+  resolver probes BUN_INSTALL, HOME, PATH, then both Homebrew locations; its reviewed
+  contents are digest-checked when recognizing a shim. SessionStart warns on startup,
+  resume, and clear when Bun is missing; skipped PreToolUse calls produce no output.
+- Limitations: static reachability cannot establish runtime execution. A command
+  inside `if false; then ... fi`, an uncalled shell function, or a heredoc can still
+  read as a call site. A declared Stage-5 invocation proves documentation, not that
+  a host executed it or enforced progression. Deferral tickets are checked for
+  SHAPE only: fabricated or indefinitely stale tickets pass; existence, status,
+  and expiry are not verified (no network at gate time).
+
+### The gate computed BLOCK and never refused anything (XOS-478)
+
+`sdlc-worktree-isolation` ended in `process.exit(verdict === "BLOCK" ? 1 : 0)`.
+**Exit 1 is a non-blocking PreToolUse error**: the host discards the stdout deny
+payload and runs the command. Measured on a real machine, the handler returned
+`verdict=BLOCK exit=1` against its own designated shared primary — a perfectly
+formed `permissionDecision: "deny"` that nothing read. All 17 of its tests passed
+throughout, because every one of them called `processInput()` and asserted the
+handler's verdict. A verdict is not an enforcement.
+
+The two contracts proven to actually refuse a tool call are `deny JSON + exit 0`
+and `stderr + exit 2`; both are already in use by hooks that demonstrably block.
+`emit()` here already wrote the deny JSON, so hook mode now takes the exit-0 route
+while argv input still receives exit 1 on BLOCK. Piped stdin is hook mode and
+receives exit 0 with deny JSON, including when called by a script.
+
+Hook output uses only documented fields: hookSpecificOutput for the denial and
+systemMessage for the human warning and fix path. Diagnostic fields remain in argv
+mode; hook PASS emits {}. Tests parse all stdout as one JSON document, rejecting
+stray diagnostics, and require exit 0 for hook BLOCK.
+
+Four initial tests spawn the real process and assert the host contract rather than the
+return value, and they were mutation-tested: restoring the old exit code fails two
+of them. The same `exit(BLOCK ? 1 : 0)` idiom appears in 15 handlers across this
+repo and the cyborg tree, four of them wired live; that inventory is XOS-478 and is
+not fixed here.
+
 ## [2.2.1] - 2026-12-11 - the skew detector was prescribing a no-op
 
 `ship-feature-publish-gate` exists to catch the case where a plugin has been
