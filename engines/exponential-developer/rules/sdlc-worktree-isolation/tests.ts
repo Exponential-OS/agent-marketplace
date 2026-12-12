@@ -239,9 +239,9 @@ test("HOST CONTRACT: stdout contains exactly one JSON document and one terminati
 });
 
 // --- XOS-492: the designation was a path someone had to be told, and both hand-written
-// values were wrong. ~/cyborg is a 1-entry stub; ~/anand-career-os/cyborg is a
-// SUBDIRECTORY of the ~/anand-career-os repo, not a checkout. So the gate guarded a
-// subdirectory and permitted the repo root that nine worktrees actually share.
+// values were wrong. The shipped default pointed at a one-entry stub directory; the other
+// copy named a SUBDIRECTORY of a workspace repo rather than the checkout itself. So the
+// gate guarded a subdirectory and permitted the repo root that nine worktrees shared.
 //
 // Discovery replaces the list: a target is a shared primary iff its repo has more than
 // one worktree AND the target IS that repo's primary worktree. Read off the git TARGET,

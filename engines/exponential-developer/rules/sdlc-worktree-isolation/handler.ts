@@ -600,11 +600,11 @@ export function processInput(raw: HandlerInput, options: ProcessOptions = {}): H
 
   // XOS-492 DISCOVERY. The configured list above is an explicit override, kept for a repo
   // that has no worktrees yet. It is no longer the only way to be protected, because every
-  // hand-written value it has ever held was wrong: `~/cyborg` is a one-entry stub, and
-  // `~/anand-career-os/cyborg` is a SUBDIRECTORY of the `~/anand-career-os` repo rather
-  // than a checkout — so the gate guarded a subdirectory while permitting the repo root
-  // that nine worktrees share. A shipped plugin cannot carry a correct absolute path for
-  // someone else's machine anyway; it can ask git.
+  // hand-written value it has ever held was wrong. The shipped default pointed at a
+  // one-entry stub directory, and the other copy named a SUBDIRECTORY of a workspace repo
+  // rather than the checkout itself — so the gate guarded a subdirectory while permitting
+  // the repo root that nine worktrees shared. A shipped plugin cannot carry a correct
+  // absolute path for someone else's machine anyway; it can ask git.
   //
   // A target is a shared primary iff its repo has more than one worktree AND the target IS
   // that repo's primary worktree. Read off item.target, which is the resolved `-C` target,
