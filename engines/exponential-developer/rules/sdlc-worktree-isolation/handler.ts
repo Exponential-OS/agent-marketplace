@@ -111,6 +111,7 @@ export interface ProcessOptions {
   realpath?: (path: string) => string;
   resolveGitToplevel?: (target: string) => string | null;
   resolvePrimaryWorktree?: (repo: string) => string | null;
+  readWorktrees?: (repo: string) => WorktreeInfo | null;
 }
 
 function isoNow(now = new Date()): string {
@@ -194,6 +195,52 @@ function defaultResolvePrimaryWorktree(repo: string): string | null {
   const out = runGit(["-C", repo, "worktree", "list", "--porcelain"]);
   const parsed = out ? parsePrimaryWorktree(out) : null;
   return parsed ? defaultRealpath(parsed) : null;
+}
+
+/**
+ * XOS-492. The primary worktree and how many worktrees share the repo, from ONE
+ * observation.
+ *
+ * Deliberately one subprocess rather than reusing defaultResolvePrimaryWorktree and
+ * counting separately. Two calls are two observations, and a cross-family review showed
+ * the failure that buys: if primary resolution succeeds and the count call then fails, a
+ * count of 0 reads as "not shared" and the gate permits the mutation while reporting
+ * "nothing is shared". One call either yields both facts or neither, which removes that
+ * state instead of patching it.
+ *
+ * `-z` rather than line-splitting: records are NUL-framed, so a repo path containing a
+ * newline or trailing whitespace parses exactly. Line-splitting plus `.trim()` silently
+ * mis-parses both, and here the parsed path IS the predicate — an exotic path would make
+ * the gate quietly stop matching. Verified supported on git 2.54.0.
+ *
+ * `prunable` entries are excluded: a deleted checkout whose registration lingers is not a
+ * live collision, and counting it would keep the primary blocked until someone prunes.
+ * `locked` entries ARE counted — locking prevents administrative removal, not use.
+ */
+interface WorktreeInfo {
+  primary: string;
+  count: number;
+}
+
+function parseWorktreePorcelainZ(out: string): WorktreeInfo | null {
+  const records = out.split("\0\0").filter((record) => record.length > 0);
+  let primary: string | null = null;
+  let count = 0;
+  for (const record of records) {
+    const attrs = record.split("\0");
+    const head = attrs.find((attr) => attr.startsWith("worktree "));
+    if (!head) continue;
+    const path = head.slice("worktree ".length);
+    if (primary === null) primary = path;
+    if (attrs.some((attr) => attr === "prunable" || attr.startsWith("prunable "))) continue;
+    count += 1;
+  }
+  return primary === null ? null : { primary: defaultRealpath(primary), count };
+}
+
+function defaultReadWorktrees(repo: string): WorktreeInfo | null {
+  const out = runGit(["-C", repo, "worktree", "list", "--porcelain", "-z"]);
+  return out ? parseWorktreePorcelainZ(out) : null;
 }
 
 export function tokenizeShell(command: string): string[] {
@@ -551,9 +598,47 @@ export function processInput(raw: HandlerInput, options: ProcessOptions = {}): H
     }
   }
 
+  // XOS-492 DISCOVERY. The configured list above is an explicit override, kept for a repo
+  // that has no worktrees yet. It is no longer the only way to be protected, because every
+  // hand-written value it has ever held was wrong: `~/cyborg` is a one-entry stub, and
+  // `~/anand-career-os/cyborg` is a SUBDIRECTORY of the `~/anand-career-os` repo rather
+  // than a checkout — so the gate guarded a subdirectory while permitting the repo root
+  // that nine worktrees share. A shipped plugin cannot carry a correct absolute path for
+  // someone else's machine anyway; it can ask git.
+  //
+  // A target is a shared primary iff its repo has more than one worktree AND the target IS
+  // that repo's primary worktree. Read off item.target, which is the resolved `-C` target,
+  // NOT the cwd: `git -C <primary> commit` from inside a worktree is the likeliest real
+  // violation and a cwd-worded predicate permits it.
+  //
+  // The count is only computed when the target is itself a primary, so a linked-worktree
+  // target costs no extra git call.
+  let discoveredWorktrees: number | null = null;
+  for (const item of evaluated) {
+    if (item.classification.kind === "read-only") continue;
+    const info = (options.readWorktrees ?? defaultReadWorktrees)(item.target);
+    if (info === null) continue;
+    const primary = resolvePath(info.primary, baseCwd, options);
+    if (primary !== item.target) continue;
+    if (info.count > 1) {
+      const output = block(item.target, `${item.classification.reason} (shared primary discovered: ${info.count} worktrees)`, primary);
+      log(output, options);
+      return output;
+    }
+    discoveredWorktrees = info.count;
+  }
+
+  // When discovery ran and found nothing shared, say the measured number. An unprotected
+  // state that reports WHY is a fact a reader can check; an empty designation list looks
+  // identical to a working gate, which is the class this rule kept falling into.
+  const discoverySuffix =
+    discoveredWorktrees === null
+      ? ""
+      : ` (repo has ${discoveredWorktrees} worktree${discoveredWorktrees === 1 ? "" : "s"}; nothing is shared)`;
+
   const output =
     invocations.length === 1
-      ? pass(evaluated[0].target, `${evaluated[0].classification.reason}, target is not a designated shared primary checkout`)
+      ? pass(evaluated[0].target, `${evaluated[0].classification.reason}, target is not a designated shared primary checkout${discoverySuffix}`)
       : pass(Array.from(new Set(evaluated.map((item) => item.target))).join(", "), `all ${invocations.length} git invocations passed`);
   log(output, options);
   return output;

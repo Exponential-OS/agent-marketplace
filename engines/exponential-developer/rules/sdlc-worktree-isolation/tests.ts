@@ -237,3 +237,64 @@ test("HOST CONTRACT: stdout contains exactly one JSON document and one terminati
     expect(r.stdout.split("\n")).toHaveLength(2);
   }
 });
+
+// --- XOS-492: the designation was a path someone had to be told, and both hand-written
+// values were wrong. ~/cyborg is a 1-entry stub; ~/anand-career-os/cyborg is a
+// SUBDIRECTORY of the ~/anand-career-os repo, not a checkout. So the gate guarded a
+// subdirectory and permitted the repo root that nine worktrees actually share.
+//
+// Discovery replaces the list: a target is a shared primary iff its repo has more than
+// one worktree AND the target IS that repo's primary worktree. Read off the git TARGET,
+// never the cwd — `git -C <primary> commit` from inside a worktree is the likeliest real
+// violation, and a cwd-worded predicate permits it. (That refinement came from a peer
+// re-running my predicate; my first wording read cwd twice.)
+
+function discoveryOptions(worktreeCount: number): ProcessOptions {
+  return { ...options(), sharedRepos: [], readWorktrees: () => ({ primary, count: worktreeCount }) };
+}
+
+test("XOS-492 BLOCK: discovery blocks a mutating op on the primary with NO configured repos", () => {
+  const result = processInput(
+    { command: `git -C ${sharedRepoShell} commit -m x`, cwd: linked },
+    discoveryOptions(9)
+  );
+  expect(result.verdict).toBe("BLOCK");
+  expect(result.target).toBe(primary);
+  expect(result.message).toContain("WHAT:");
+  expect(result.message).toContain("HOW:");
+});
+
+test("XOS-492: a single-worktree repo is MEASURABLY unprotected, not silently unconfigured", () => {
+  // The whole point of discovery over configuration: "nothing to protect" becomes a fact
+  // a reader can check, instead of an empty list that looks identical to a working gate.
+  const result = processInput(
+    { command: `git -C ${sharedRepoShell} commit -m x`, cwd: "/tmp" },
+    discoveryOptions(1)
+  );
+  expect(result.verdict).toBe("PASS");
+  // NOT just toContain("worktree") — the mutating-op reason already says "mutates
+  // repository, index, or worktree state", so that assertion passes against the unfixed
+  // handler and proves nothing. Assert the measured COUNT, which cannot already be there.
+  expect(result.reason).toContain("1 worktree");
+});
+
+test("XOS-492 regression guard: the TARGET governs, not the cwd", () => {
+  // Inverse of the blocking case. A cwd-worded predicate would wrongly BLOCK here,
+  // because the cwd IS the primary while the thing being mutated is a linked worktree.
+  const result = processInput(
+    { command: `git -C ${linked} commit -m x`, cwd: primary },
+    discoveryOptions(9)
+  );
+  expect(result.verdict).toBe("PASS");
+  expect(result.target).toBe(linked);
+});
+
+test("XOS-492 regression guard: an explicit configured repo still blocks with one worktree", () => {
+  // Discovery is additive. The override exists for a repo that has no worktrees yet.
+  const result = processInput(
+    { command: `git -C ${sharedRepoShell} commit -m x`, cwd: "/tmp" },
+    { ...options(), readWorktrees: () => ({ primary, count: 1 }) }
+  );
+  expect(result.verdict).toBe("BLOCK");
+  expect(result.target).toBe(primary);
+});

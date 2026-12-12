@@ -1,3 +1,132 @@
+## [2.4.0] - 2026-12-12 - the worktree gate asks git instead of being told
+
+`sdlc-worktree-isolation` is the filesystem half of the SDLC WORK-CLAIM INVARIANT: it
+refuses mutating git ops against a shared primary checkout, because concurrent sessions
+collide there. It used a configured path list, and **every value that list has ever held
+was wrong.**
+
+| designation | reality |
+| -- | -- |
+| `~/cyborg` (the shipped default, and what the WIRED copy used) | a one-entry stub holding `brain-db/`, untouched since 2026-09-21 |
+| `~/anand-career-os/cyborg` (the other copy, and the Constitution's wording) | a **subdirectory** of the `~/anand-career-os` repo — not a checkout at all |
+
+`git -C ~/anand-career-os/cyborg rev-parse --show-toplevel` has always returned
+`~/anand-career-os`, and that root has **nine** worktrees sharing it. So the gate guarded
+a subdirectory and permitted the thing nine worktrees depend on. Measured before this
+change, same command, only the target varying:
+
+```
+git -C ~/anand-career-os        commit -am wip   ->  PERMITTED   <- the real violation
+git -C ~/anand-career-os/cyborg commit -am wip   ->  PERMITTED
+```
+
+The second row is the one that makes this worth a release: `manifest.json` already
+declares `shared_repos`, its value is `[]`, and `handler.ts:136` treats an empty array as
+unset — so the override silently resolved back to the `~/cyborg` default. A reader
+auditing this found a declared config surface, an active manifest, and passing tests.
+
+### Discovery instead of designation
+
+A target is a shared primary **iff its repo has more than one worktree AND the target IS
+that repo's primary worktree.** Both facts come from `worktree list --porcelain`, which
+`defaultResolvePrimaryWorktree` already ran — so this needs no new information source,
+only a different question asked of it.
+
+Read off the resolved **`-C` target, never the cwd.** That distinction is the whole
+correctness of it, and it came from a peer re-running the predicate I first wrote (which
+read cwd twice): agents routinely act on a repo that is not their cwd, so
+`git -C <primary> commit` from inside a worktree is the *likeliest* real violation, and a
+cwd-worded rule permits exactly that. Pinned by a regression test in both directions, and
+a mutant that swaps target for cwd fails 3 tests.
+
+Why discovery rather than fixing the path:
+
+- **No absolute personal path ships.** Stage 5.8's `personal_paths_found` grep exists for
+  that and caught three instances on 2026-12-10. `~/cyborg` is meaningless on a customer's
+  machine and so is `~/anand-career-os`.
+- **No silent-off state.** A one-worktree repo now reports `nothing is shared` with the
+  measured count. "I protect nothing because this repo has no linked worktrees" is a fact
+  a reader can check; an empty designation list is indistinguishable from a working gate,
+  which is the class this rule kept falling into.
+- The configured list **remains** as an explicit override, for a repo with no worktrees yet.
+
+### Verified against the real repo, with `shared_repos` still empty
+
+```
+-C repo ROOT, from a linked worktree   ->  BLOCK   (was PERMITTED)
+-C the cyborg SUBDIR                   ->  BLOCK   (was PERMITTED)
+no -C, cwd IS the primary              ->  BLOCK
+-C a linked worktree                   ->  PASS
+no -C, cwd is a linked worktree        ->  PASS
+read-only on the primary               ->  PASS
+pull --ff-only on the primary          ->  PASS
+```
+
+The two PASS rows for linked worktrees matter as much as the BLOCKs: every session works
+in one, so a predicate that caught them would have broken the whole swarm.
+
+26/26 in this gate, 231/231 across all eight suites. Two mutants killed: target→cwd
+(3 fail) and dropping the `>1` check (1 fail).
+
+### What the cross-family review changed
+
+Codex was asked to break the predicate. It cleared the evasion surface I was most worried
+about and found a defect I had built in:
+
+**Primary identity and the count came from two separate subprocesses, so they were two
+observations rather than one.** The failure that buys: if primary resolution succeeds and
+the count call then fails, `runGit` returns null, the count reads 0, `count > 1` is false,
+and the gate permits the mutation *while reporting "nothing is shared."* A fail-open in a
+blocking gate, wearing the output of a working one.
+
+Fixed structurally rather than patched — a single `readWorktrees` call now yields both
+facts or neither, so the inconsistent state cannot exist. That also removed a subprocess:
+**70ms → 57ms** on the discovery path.
+
+Two more from the same review, both taken:
+
+- **`-z` instead of line-splitting.** Records are NUL-framed, so a repo path containing a
+  newline or trailing whitespace parses exactly. The old `.trim()` line-split silently
+  mis-parsed both, and here the parsed path *is* the predicate — an exotic path would make
+  the gate quietly stop matching rather than fail loudly. Verified supported on git 2.54.0.
+- **`prunable` entries excluded from the count.** A deleted checkout whose registration
+  lingers is not a live collision, and counting it would keep the primary blocked until
+  someone pruned.
+
+Its last point was that the unit tests mock the decisive functions and so cannot catch
+bare repos, stale registrations, path framing, or subprocess failure. Correct. So those
+were verified against **real repositories built for the purpose**, not asserted:
+
+```
+primary + 1 live linked worktree   -> BLOCK
+primary + only a PRUNABLE entry    -> PASS   "repo has 1 worktree; nothing is shared"
+fresh repo, single worktree        -> PASS
+bare repo                          -> PASS
+a live linked worktree             -> PASS
+```
+
+The second row is the one worth keeping: it is the discriminating case for the prunable
+exclusion (without it the count would be 2 and the primary would block), and it also shows
+the measured count surfacing in a real reason string. My first stated expectation for a
+third topology was wrong — I predicted PASS for a repo that had two *live* worktrees
+alongside a prunable one, where BLOCK is correct. The code was right and the prediction was
+sloppy; worth recording because the probe is only evidence if the expected value is derived
+from the actual topology rather than from a vague mental model.
+
+### Still open, deliberately
+
+The docs that generate this mistake are untouched: the Constitution and `CLAUDE.md` both
+treat `cyborg/` as a location in its own right, which is where both wrong designations
+came from. A code-only fix leaves the generator intact — flagged for Anand rather than
+edited, since that is his canon.
+
+`design-review-gate` has the same unscoped-marker root cause failing the opposite way
+(**XOS-491**, false-BLOCK with a remedy that loops). The two are one requirement — a gate
+should answer "is *this* target, in *this* repo, part of *this* session's work" — and are
+landing as two changes only because `ship-feature-gate` is mid-flight in #59.
+
+---
+
 ## [2.3.0] - 2026-12-11 - three gates were correct code wired to nothing
 
 The plugin shipped six gate handlers and no mechanism by which three of them could
