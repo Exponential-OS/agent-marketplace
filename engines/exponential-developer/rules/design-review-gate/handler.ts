@@ -18,7 +18,8 @@
  *   1 BLOCK
  */
 
-import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from "fs";
+import { appendFileSync, existsSync, readFileSync, readdirSync, realpathSync, statSync } from "fs";
+import { spawnSync } from "child_process";
 import { createHash } from "crypto";
 import { homedir } from "os";
 import { basename, dirname, extname, join, resolve } from "path";
@@ -56,6 +57,7 @@ export interface ProcessOptions {
   env?: Record<string, string | undefined>;
   specPath?: string;
   verdictPath?: string;
+  resolveCommonDir?: (path: string) => string | null;
 }
 
 export interface DesignReviewRecord {
@@ -289,7 +291,19 @@ function activeMarkerDir(options: ProcessOptions): string {
   return options.activeDir ?? join(options.homeDir ?? homedir(), ".ship-feature", "active");
 }
 
-function markerStartedMs(path: string): number | null {
+const HEARTBEAT_FIELDS = ["heartbeat", "heartbeat_at", "heartbeatAt", "last_heartbeat", "lastHeartbeat"] as const;
+
+/**
+ * The marker's LIVENESS timestamp -- heartbeat if present, else `started`, else file mtime.
+ *
+ * XOS-491. This read `started` only. #59 (XOS-364) fixed exactly that in ship-feature-gate and
+ * cost-routing-gate and missed this third consumer of the same marker directory, so a
+ * /ship-feature run longer than ACTIVE_TTL_MS still lost its spec here mid-build. Same
+ * semantics as the siblings, deliberately — three gates reading one directory must agree on
+ * what "alive" means. (Three copies of this function is itself the defect that let one drift;
+ * extraction to a shared primitive is tracked separately.)
+ */
+function markerFreshnessMs(path: string): number | null {
   let statTime: number | null = null;
   try {
     statTime = statSync(path).mtimeMs;
@@ -297,7 +311,14 @@ function markerStartedMs(path: string): number | null {
     return null;
   }
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as { started?: unknown };
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    for (const field of HEARTBEAT_FIELDS) {
+      const value = parsed[field];
+      if (typeof value === "string") {
+        const ms = Date.parse(value);
+        if (Number.isFinite(ms)) return ms;
+      }
+    }
     if (typeof parsed.started === "string") {
       const startedMs = Date.parse(parsed.started);
       if (Number.isFinite(startedMs)) return startedMs;
@@ -308,7 +329,79 @@ function markerStartedMs(path: string): number | null {
   }
 }
 
-function activeMarkers(options: ProcessOptions): Array<Record<string, unknown>> {
+/**
+ * XOS-491. The git common directory, which every linked worktree of a repository shares. Two
+ * paths belong to the same repository iff they resolve to the same common dir.
+ *
+ * This is the identity check the marker fallback lacked: it scanned the whole active-marker
+ * directory and took the first marker whose slug happened to name an existing plan, so another
+ * session's run on another repository could resolve — and PASS — this one's build.
+ *
+ * Common dir rather than a path-prefix test on `worktree`, because Stage 4's default is one
+ * linked worktree per workstream under /tmp: the build's cwd is NOT inside the marker's
+ * worktree, but it IS the same repository.
+ */
+/**
+ * Environment variables that make git ignore the directory it is pointed at. With any of these
+ * inherited, every path resolves to the SAME repository, so any foreign marker would match.
+ * The directory argument does not override them. (Cross-family review, Codex/OpenAI.)
+ */
+const REPO_SELECTION_ENV = [
+  "GIT_DIR",
+  "GIT_COMMON_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_NAMESPACE",
+] as const;
+
+/**
+ * XOS-491. Turns raw `rev-parse` output into a canonical identity, or null when it cannot be
+ * proven. Identity is a security property here, so an unverifiable answer must not count.
+ *
+ * The first cut returned the raw text when realpath failed. On git older than 2.31 the
+ * path-format flag is unsupported and echoed with exit 0, so two unrelated repositories both
+ * produced the same garbage string and compared EQUAL — a foreign marker matched. Now anything
+ * that is not exactly one absolute path that resolves on disk is rejected, which fails closed
+ * to the unresolved-spec BLOCK rather than open.
+ */
+export function canonicalCommonDir(raw: string): string | null {
+  const out = raw.trim();
+  if (!out || out.includes("\n") || !out.startsWith("/")) return null;
+  try {
+    return realpathSync(out);
+  } catch {
+    return null;
+  }
+}
+
+function defaultResolveCommonDir(path: string): string | null {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !(REPO_SELECTION_ENV as readonly string[]).includes(key)) env[key] = value;
+  }
+  const result = spawnSync("git", ["-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    encoding: "utf8",
+    env,
+  });
+  if (result.status !== 0) return null;
+  return canonicalCommonDir(result.stdout ?? "");
+}
+
+function sameRepository(a: string, b: string, options: ProcessOptions): boolean {
+  const resolveCommonDir = options.resolveCommonDir ?? defaultResolveCommonDir;
+  const commonA = resolveCommonDir(a);
+  if (!commonA) return false;
+  const commonB = resolveCommonDir(b);
+  return commonB !== null && commonA === commonB;
+}
+
+/**
+ * Fresh markers belonging to THIS build's repository. A marker with no usable `worktree`
+ * cannot prove which repository it belongs to, so it is excluded rather than trusted.
+ */
+function activeMarkers(options: ProcessOptions, target: string): Array<Record<string, unknown>> {
   const dir = activeMarkerDir(options);
   if (!existsSync(dir)) return [];
   const nowMs = (options.now ?? new Date()).getTime();
@@ -316,20 +409,52 @@ function activeMarkers(options: ProcessOptions): Array<Record<string, unknown>> 
   for (const entry of readdirSync(dir)) {
     if (!entry.endsWith(".json")) continue;
     const path = join(dir, entry);
-    const startedMs = markerStartedMs(path);
-    if (startedMs === null || nowMs - startedMs >= ACTIVE_TTL_MS) continue;
-    try {
-      const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-      markers.push(parsed);
-    } catch {
-      markers.push({});
-    }
+    const freshMs = markerFreshnessMs(path);
+    if (freshMs === null || nowMs - freshMs >= ACTIVE_TTL_MS) continue;
+    const parsed = readMarkerObject(path);
+    if (!parsed) continue;
+    const worktree = typeof parsed["worktree"] === "string" ? parsed["worktree"] : null;
+    if (!worktree || !sameRepository(target, worktree, options)) continue;
+    markers.push(parsed);
   }
   return markers;
 }
 
-function hasFreshActiveMarker(options: ProcessOptions): boolean {
-  return activeMarkers(options).length > 0;
+/**
+ * A marker file as an object, or null. Valid JSON is not enough: `null`, a number or an array
+ * all parse, and indexing `null` threw past the parse guard, so one malformed file aborted the
+ * whole scan. (Cross-family review, Codex/OpenAI.)
+ */
+function readMarkerObject(path: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Is ANY /ship-feature run alive on this machine? Deliberately NOT repository-scoped.
+ *
+ * This answers BUILD RECOGNITION ("does this command count as a Stage-4 build?"), which is a
+ * different question from SPEC RESOLUTION ("which spec governs it?"), and the two must fail in
+ * opposite directions. The first cut scoped both. For marker-dependent build commands that
+ * turned any lookup failure — a missing worktree, a removed directory, a git error — into
+ * "not a build", which PASSES unreviewed: fail open. Recognition stays broad so the command is
+ * still gated, and resolution stays scoped, so a foreign marker reaches the unresolved-spec
+ * BLOCK instead of supplying someone else's spec. (Cross-family review, Codex/OpenAI.)
+ */
+function anyFreshActiveMarker(options: ProcessOptions): boolean {
+  const dir = activeMarkerDir(options);
+  if (!existsSync(dir)) return false;
+  const nowMs = (options.now ?? new Date()).getTime();
+  for (const entry of readdirSync(dir)) {
+    if (!entry.endsWith(".json")) continue;
+    const freshMs = markerFreshnessMs(join(dir, entry));
+    if (freshMs !== null && nowMs - freshMs < ACTIVE_TTL_MS) return true;
+  }
+  return false;
 }
 
 export function classifyBuildCommand(command: string, cwd: string, options: ProcessOptions = {}): BuildMatch {
@@ -355,11 +480,11 @@ export function classifyBuildCommand(command: string, cwd: string, options: Proc
     }
 
     const script = runnerImplements(exec, args);
-    if (script && hasFreshActiveMarker(options)) {
+    if (script && anyFreshActiveMarker(options)) {
       return { build: true, target: cwd, reason: exec + " run " + script + " in claimed /ship-feature run" };
     }
 
-    if (isImplementScript(exec) && hasFreshActiveMarker(options)) {
+    if (isImplementScript(exec) && anyFreshActiveMarker(options)) {
       return { build: true, target: cwd, reason: exec + " in claimed /ship-feature run" };
     }
   }
@@ -387,7 +512,7 @@ function existingPlanForSlug(cwd: string, slug: string | null): string | null {
 }
 
 function activeSpecPath(cwd: string, options: ProcessOptions): string | null {
-  for (const marker of activeMarkers(options)) {
+  for (const marker of activeMarkers(options, cwd)) {
     const explicit = marker["spec_path"] ?? marker["specPath"] ?? marker["plan_path"] ?? marker["planPath"];
     if (typeof explicit === "string" && explicit.trim()) return resolve(cwd, explicit);
     const slug = typeof marker["slug"] === "string" ? marker["slug"] : slugFromBranch(typeof marker["branch"] === "string" ? marker["branch"] : null);
@@ -447,6 +572,27 @@ export function hasClassBApplied(record: DesignReviewRecord): boolean {
     }
   }
   return false;
+}
+
+/**
+ * XOS-491. This used to reuse blockMessage(), whose HOW is "re-run design-review/run.ts and
+ * rerun the build only after the sidecar verdict is GREEN" -- the right remedy for a RED or
+ * stale sidecar and the wrong one here. When the spec cannot be FOUND, the sidecar may already
+ * be GREEN, so an agent obeying that HOW re-ran a multi-minute review, got GREEN, retried, and
+ * blocked identically: a loop. FAIL-HARD's premise is that the HOW works; this one was
+ * specific, actionable and wrong.
+ */
+function unresolvedSpecMessage(): string {
+  return (
+    "WHAT: Stage-4 build blocked -- no design-review spec could be resolved for this build, so there is no verdict to check. " +
+    "This is a RESOLUTION failure, not a review failure: re-running design-review/run.ts will not fix it, and if a GREEN sidecar " +
+    "already exists it is simply not being found. HOW: identify the spec by any one of -- " +
+    "(1) pass spec_path in the gate input; " +
+    "(2) include the docs/plans/<slug>.md path in the build command; " +
+    "(3) build from a feat/<slug> branch whose slug matches an existing docs/plans/<slug>.md; " +
+    "(4) hold a fresh /ship-feature active marker for THIS repository whose branch or spec_path names the plan. " +
+    "Markers from other repositories are ignored, and a marker's liveness is read from its heartbeat."
+  );
 }
 
 function blockMessage(reason: string, specPath?: string): string {
@@ -530,7 +676,7 @@ function processInputUnsafe(raw: HandlerInput, options: ProcessOptions): Handler
   const spec = resolveSpecPathForInput(raw, match, options);
   if (!spec) {
     const reason = "no current docs/plans spec could be resolved for the Stage-4 build command";
-    const output = block(match.target, reason, blockMessage(reason));
+    const output = block(match.target, reason, unresolvedSpecMessage());
     log(output, options, { build_reason: match.reason });
     return output;
   }

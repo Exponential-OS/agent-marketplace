@@ -1,3 +1,109 @@
+## [2.10.0] - 2026-12-14 - design-review-gate: three defects, one root cause
+
+Stage 4 is gated by `design-review-gate`: a build may not start until the spec's design
+review sidecar is GREEN. To check the sidecar it must first find the spec, and when the
+build command does not name one it falls back to the `/ship-feature` active-marker
+directory. That fallback had three independent defects, all from one cause — it read a
+shared, machine-wide directory as if every marker in it belonged to the caller.
+
+| axis | before | after |
+| -- | -- | -- |
+| **identity** | first fresh marker whose slug named an existing plan, from **any** session and **any** repo | only markers for **this** repository |
+| **liveness** | `started` only, so a run lost its spec 4h after being claimed | heartbeat, then `started`, then mtime |
+| **remedy** | "re-run design-review/run.ts, rerun once the sidecar is GREEN" | names the four ways to identify a spec |
+
+### Why the fallback is scoped rather than deleted
+
+The obvious simplification was to drop the marker fallback and resolve the spec from the
+cwd's branch. It would break the common case. Stage 4's default is one linked worktree per
+workstream, branched `feat/<slug>-<workstream>`, so a branch slug is `<slug>-<workstream>`
+and never matches `docs/plans/<slug>.md`. On the default build path the marker is the
+**only** source that resolves the spec. The defect was never that the fallback exists; it
+was that it trusted strangers.
+
+### Identity is the repository, read from git — not a path prefix
+
+A marker now counts only if its `worktree` shares a **git common directory** with the build.
+Common dir rather than "is the cwd inside the marker's worktree" because the workstream
+worktree lives under `/tmp` and is *not* inside the marker's directory — but it is the same
+repository. A mutant that swaps `--git-common-dir` for `--show-toplevel` fails a real-git
+test, which is what proves the distinction is necessary and not merely sufficient: toplevel
+would call a linked worktree a different repo and false-BLOCK the default build.
+
+A marker with no usable `worktree` cannot prove which repository it belongs to, so it is
+excluded rather than trusted.
+
+### Liveness: the third consumer #59 missed
+
+#59 (XOS-364) fixed `started`-as-liveness in `ship-feature-gate` and `cost-routing-gate`. This
+gate reads the same directory and was left on `started`, so a run longer than four hours
+still lost its spec mid-build. Ported with identical semantics on purpose — three gates
+reading one directory must agree on what "alive" means. Three copies of one function is
+itself the defect that let one drift; extracting a shared primitive is tracked separately.
+
+### The HOW that looped
+
+An unresolved spec reused the message for a bad sidecar: *re-run the review, rerun the build
+once the sidecar is GREEN*. But a spec that cannot be **found** may already have a GREEN
+sidecar. An agent obeying it re-ran a multi-minute review, got GREEN, retried, and blocked
+identically. FAIL-HARD's premise is that the HOW works; this one was specific, actionable and
+wrong. It is now its own message, which says plainly that this is a resolution failure and
+lists the four ways to resolve it.
+
+### Verification
+
+Four tests red against the unfixed handler first — the original 8 all pass `spec_path`
+explicitly, so they short-circuit at the first resolution source and had never once reached
+the marker path. Four mutants killed, each by exactly one test, so every axis has its own
+guard. Plus a real-git test in the true Stage-4 shape — build in a linked worktree, marker
+naming the primary — because every other test mocks the function that decides the outcome.
+
+### What the cross-family review changed — including what it got wrong
+
+Codex (OpenAI) reviewed the first cut and reported eleven findings. Three were defects **this
+change introduced**, and they are fixed here:
+
+- **An unverifiable identity counted as one.** When `realpath` failed, the first cut returned
+  the raw `rev-parse` text. On git older than 2.31 the path-format flag is unsupported and
+  echoed with exit 0, so two unrelated repositories produced the *same* garbage string and
+  compared **equal** — a foreign marker matched. `canonicalCommonDir` now accepts only one
+  absolute path that resolves on disk, and fails closed otherwise. Its tests include `"."`: a
+  relative path that *does* resolve, but against the gate's own cwd rather than the build's,
+  so it would name the wrong repository. Without that case a mutant dropping the absolute-path
+  check survived, because every other input failed `realpath` on its own.
+- **An inherited `GIT_DIR` made every repository identical.** With it exported, git resolves
+  any directory argument to that one repository. The lookup now runs with the
+  repository-selection variables stripped. Real-git test with `GIT_DIR` set.
+- **Scoping the classifier made a lookup failure fail OPEN.** Build *recognition* and spec
+  *resolution* are different questions and must fail in opposite directions. The first cut
+  scoped both, so for marker-dependent build commands a missing worktree or a git error meant
+  "not a build" — which passes unreviewed. Recognition is unscoped again; only resolution is
+  scoped, so a foreign marker now reaches the unresolved-spec BLOCK instead.
+
+**One finding did not reproduce.** Codex reported that a marker file containing JSON `null`
+would throw past the parse guard. It does not: the freshness check parses the file first,
+indexes a heartbeat field on `null`, throws, and its own `catch` skips the marker — before
+anything else ever indexes it. Confirmed on the unfixed 2.9.0, which BLOCKs correctly. The
+object check this change adds is defense-in-depth, not a fix, and its tests pin behaviour
+rather than a line.
+
+**And one claim of mine was wrong.** Before reproducing it I wrote that a single malformed
+marker had *silently disabled this gate for every build*, because `processInput` fails open on
+an unexpected exception. The fail-open is real; the bypass is not, for the reason above. One
+run against 2.9.0 disproved it. Recorded because a confident mechanism nobody executed is the
+failure this whole release exists to remove.
+
+The remaining findings are real but pre-existing, or need a decision rather than a patch, and
+are tracked rather than folded in: run identity *within* one repository (two sessions on the
+same repo can still satisfy each other's fallback), a run whose marker worktree was removed,
+relative `spec_path` inside a marker resolving against a subdirectory cwd, and future
+timestamps reading as fresh — which affects all three gates, so fixing it in one would recreate
+exactly the divergence this release repairs.
+
+18/18 in this gate, 406/406 across all suites, 39ms on the common (non-build) path.
+
+---
+
 ## [2.9.0] - 2026-12-12 - receipt template and parser coherence (XOS-484, XOS-474 holes 1–3)
 
 > Rebased onto main 2026-12-13: 2.4.0 shipped while this PR was parked; #59=2.5.0,
