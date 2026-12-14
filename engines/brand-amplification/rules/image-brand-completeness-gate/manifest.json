@@ -1,7 +1,7 @@
 {
   "slug": "image-brand-completeness-gate",
-  "version": "1.0.0",
-  "description": "Blocks image templates missing required brand handles OR substantive SVG visual content.",
+  "version": "1.1.0",
+  "description": "Blocks image templates missing required brand handles OR substantive SVG visual content. Brand requirements can vary per image class (image_requirements.by_class).",
   "why": "Every image is a contact card in the wild — screenshots, slides, reposts. Missing brand handle or personal site means lost discoverability. Text-only images fail the 'pictures > 1000 words' principle — human attention favors visual pattern recognition over text parsing.",
   "checks": [
     {
@@ -9,7 +9,8 @@
       "verdict_on_fail": "BLOCK",
       "tokens_required": "loaded from $CAREER_HOME/brand-amplification/identity/brand-spec.json (image_requirements.required_in_all)",
       "tokens_warned": "loaded from $CAREER_HOME/brand-amplification/identity/brand-spec.json (image_requirements.required_in_cta + required_in_company_context)",
-      "reads_from": "$CAREER_HOME/brand-amplification/identity/brand-spec.json"
+      "reads_from": "$CAREER_HOME/brand-amplification/identity/brand-spec.json",
+      "classes": "Optional image_class (per-asset asset.image_class in campaign mode, else input image_class) selects image_requirements.by_class.<class>; keys it sets replace the top-level lists, absent keys inherit. Unknown class, unknown key, bad shape, empty list or empty token => BLOCK naming the path. No class => top-level lists, unchanged."
     },
     {
       "id": "visual_content",
@@ -20,12 +21,13 @@
   ],
   "exit_codes": {
     "0": "PASS — all required tokens present + substantive SVG found",
-    "1": "BLOCK — missing required brand token OR no/empty SVG",
+    "1": "BLOCK — missing required brand token, no/empty SVG, unknown or invalid image_class, malformed image_requirements.by_class, or non-object context JSON",
     "2": "WARN — missing recommended token (from brand-spec.json: required_in_cta / required_in_company_context)"
   },
   "input_schema": {
     "html_file": "string (required) — absolute path to HTML template",
-    "brand_spec": "string (optional) — absolute path to brand-spec.json override"
+    "brand_spec": "string (optional) — absolute path to brand-spec.json override",
+    "image_class": "string (optional) — class name defined in brand-spec.json image_requirements.by_class (e.g. nugget_card). In campaign mode, asset.image_class in campaign.json takes precedence per asset. An invalid input-level class BLOCKs in every mode."
   },
   "brand_spec_default": "$CAREER_HOME/brand-amplification/identity/brand-spec.json",
   "integration_points": [

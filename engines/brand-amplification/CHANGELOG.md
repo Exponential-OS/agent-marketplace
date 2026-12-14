@@ -1,6 +1,34 @@
 <!-- product-vs-solution: example -->
 # Changelog
 
+## [0.67.0] — 2026-12-14 — XOS-519: the image gate no longer blocks a conforming nugget card
+
+`image-brand-completeness-gate` hard-required `thewhyman.com` on every image. The
+2026-12-13 footer decision gives nugget cards and carousels a footer of `@thewhyman`
+and `thewhyman.blog` only, so a card built to the decision exited 1 on
+`Missing required brand token 'thewhyman.com'` (reproduced against 0.66.0; adding only
+that token took it to WARN). Anand confirmed non-nugget images still need `.com`, so the
+fix is per-class, not dropping the token.
+
+- New optional `image_class`: `asset.image_class` per asset in `campaign.json` (so
+  `validate-campaign-preflight.py` is unchanged), else `image_class` in the input JSON.
+- New spec shape `image_requirements.by_class.<class>`: a key it sets replaces the
+  top-level list for that class, an absent key inherits.
+- **Fails closed at every layer.** Unknown class (including a spec with no `by_class`),
+  unknown key, wrong type, empty list, empty-string token, malformed `by_class` anywhere
+  in the map, and an invalid input-level class (in every mode) all exit 1 naming the
+  offending path. A typo can never silently pick a weaker rule set.
+- Non-object context JSON and non-string `campaign_file` / `html_file` / `brand_spec`
+  now BLOCK with a JSON verdict instead of a Python traceback (predates this change).
+- No class: behaviour unchanged. Single-file verdicts gain `image_class: null`; campaign
+  verdicts gain an `image_classes` map and `passed` stays a list of filenames.
+- Rollout: install 0.67.0 before `by_class` lands in a live `brand-spec.json`. The
+  0.66.0 gate ignores an unknown `by_class` key rather than erroring.
+- Not in this release: the live `brand-spec.json` (workspace data) and its
+  `bottom_bar_format`, which still lacks `thewhyman.com`. Separately, XOS-527: preflight
+  reads `status` while this gate emits `verdict`, so preflight shows this gate as WARN
+  whatever the outcome (predates this release, not changed here).
+
 ## [0.66.0] — 2026-10-26 — XOS-353: the plugin no longer ships one person's identity as product behaviour
 
 The ship gate found 5 personal-path violations here. Fixing those first turned up

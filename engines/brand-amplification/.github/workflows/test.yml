@@ -45,6 +45,8 @@ jobs:
       - name: Python test suites
         run: |
           set -euo pipefail
+          # tests/test_image_brand_completeness_gate.py is pytest-style (XOS-519); the other suites need nothing.
+          python -m pip install --quiet pytest
           count=0
           failed=0
           for f in tests/test_*.py; do
