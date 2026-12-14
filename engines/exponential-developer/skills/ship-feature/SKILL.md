@@ -666,7 +666,7 @@ Carried into the Stage 6 review and the PR body.
 
 ## Stage 6 — Cross-family review
 
-This stage is NON-OPTIONAL. The pipeline runs the cross-family judge between green build and PR — there is no decision to skip, and (running on cheap fish: agy + codex, off the Opus wall) no cost reason to. A PR produced without this stage is a pipeline violation the merge gate (Stage 8) will refuse.
+This stage is NON-OPTIONAL. The pipeline runs the cross-family judge between green build and PR — there is no decision to skip, and (running on cheap fish: agy + codex, off the Opus wall) no cost reason to. A PR produced without this stage is a pipeline violation. When invoked and able to fetch the PR body, the merge gate (Stage 8) refuses missing or blocking-malformed receipts; it does not prove execution. The handler remains deliberately unwired (XOS-376), and fetch failures fail open.
 
 Run cross-family review after Stage 5.8 is green and before PR.
 
@@ -705,7 +705,7 @@ At the END of Stage 6, emit the canonical receipt block below, populated from th
 
 **Cross-family health line (XOS-210 — read the AUTHORITATIVE structured field, not `all_flags[0]`).** The judge JSON now carries a top-level `cross_family` object (co-dialectic ≥ 4.35.0): `{ distinct_families_returned, degraded, down_lanes:[{family,model,reason}] }`. Populate the receipt's `cross_family` line from it — NEVER infer cross-family health from the `families` list alone (a lane that errored/timed-out/emptied is silently absent from `families`, which is exactly the blind spot this line exists to surface):
 
-- If `cross_family.degraded` is `false` → `cross_family: intact (N distinct families)`.
+- If `cross_family.degraded` is `false` → `cross_family: intact (N distinct)`.
 - If `cross_family.degraded` is `true` → `cross_family: ⚠ DEGRADED — <down family> lane down (<reason>); this T3 review was NOT truly cross-family`. **A degraded cross-family result on a T3+/publishing/irreversible change is a `human-merge` trigger** — the reviewer only had one family's blind spots. Auto-apply `human-merge` (Stage 8) when `cross_family.degraded` is true AND stakes are T3+.
 - If the judge JSON has no `cross_family` field (older co-dialectic) → `cross_family: unknown (judge < 4.35.0 — upgrade to surface degradation)`.
 
@@ -719,6 +719,66 @@ At the END of Stage 6, emit the canonical receipt block below, populated from th
 - escalated: yes | no
 - ts: <ISO8601>
 ```
+
+The `cross_family` line is required. In every health branch, `families` must be a
+non-empty comma-separated list of `[a-z0-9._/-]+` tokens (case-insensitive).
+Count distinct families after trimming and lowercasing; duplicates do not add families.
+Both `intact (N distinct)` and the older `intact (N distinct families)` are accepted.
+For `intact`, N must be at least 2 and equal that distinct count; a one-family review
+is by definition degraded. `unknown` skips count equality, not family syntax validation.
+DEGRADED accepts ⚠ or ⚠️ and singular `lane down` or plural `lanes down`.
+The reason uses balanced parentheses (nesting is allowed); an optional `; ` note
+may contain parentheses and further semicolons.
+Trailing whitespace on receipt lines is accepted.
+Use a real calendar timestamp no more than 5 minutes ahead of the gate clock
+(clock skew between hosts only). Emit the populated block outside code fences in
+the PR body. Only fenced blocks are excluded: backtick or tilde delimiters at the
+start of a line (up to three leading spaces), with optional info strings. Normalize
+CRLF and bare-CR line endings before stripping fences and matching receipts.
+An unterminated fence hides everything following it; appending one preserves earlier
+receipts. HTML comments and inline code are not masked.
+
+Fence exclusion is **best-effort**: it reliably prevents the ordinary accidental case
+(a PR quoting a receipt in a normal fenced block) and can be defeated by an unbalanced
+fence delimiter elsewhere in the body — for example a bare ``` inside an HTML comment,
+which flips parity so a later fenced receipt reads as live. That is accepted knowingly
+rather than fixed with more Markdown lexing: anyone able to construct it could simply
+paste the receipt unfenced and pass just as easily, so it grants nothing that
+self-attestation does not already grant. Real protection against a copied or quoted
+receipt requires binding the receipt to what was reviewed (XOS-474), not region
+detection.
+
+A marker line counts as a receipt ATTEMPT only when a receipt actually follows it — the
+`## 🧪 Cross-family judge receipt` heading, or a `- verdict:` line — within a window
+bounded at the NEXT marker, so the check cannot borrow the following receipt's lines.
+Up to three leading spaces are tolerated. A marker with no receipt after it is ignored
+outright: no diagnostic, no stale count. Without that rule any PR documenting, quoting
+or blockquoting the marker token blocked itself.
+
+The rule is NOT "the marker must be alone on its line". A mangled line such as
+`extra <!-- ship-feature-judge-receipt:v1 -->` followed by a real heading is still an
+attempt and still blocks, because skipping it would let a broken RED vanish behind an
+older GREEN. A marker on a fence opener cannot hide the fence.
+The literal template placeholders fail the strict receipt pattern even unfenced.
+A live marked malformed block strictly lower in the shared non-future-first ordering
+than the selected valid receipt is reported as stale, except equal timestamps remain
+fail-closed regardless of block position; higher-ranked malformed blocks block, and
+unorderable malformed blocks block. Without a valid receipt, malformed blocks block.
+Diagnostics identify the malformed field and source line.
+Reruns may add receipts. Every non-future valid receipt outranks every future valid
+receipt; within either group, newest timestamp wins, with ties going to the later block.
+Thus an accepted future timestamp never outranks a non-future receipt, but a future
+receipt can win when no non-future valid receipt exists. Malformed-block staleness
+uses the same ordering function as selection, including the future preference.
+Equal-timestamp malformed blocks retain the conservative fail-closed guard.
+RED/degraded evidence in valid receipt history is reported in `conflict` regardless
+of the selected receipt's verdict or health; this does not change selection or enforce
+human-merge routing.
+
+Optionally append `- artifact: sha256:<64 hex>` immediately after `- ts:`, populated
+from the jury JSON `artifact.sha256` (co-dialectic ≥5.2.0). This is a forward slot
+for binding to the reviewed text. The gate parses it but does **not** verify the
+digest or bind it to the PR head; receipts remain self-attested, not proof of execution or artifact-bound (XOS-474).
 
 ---
 

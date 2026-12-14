@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { dirname, join, resolve } from "path";
 import { processInput } from "./handler";
 
 const HANDLER = Bun.fileURLToPath(new URL("./handler.ts", import.meta.url));
@@ -242,6 +242,10 @@ test("claim writes an active ship-feature marker", async () => {
     session: "session-marker",
     branch: "feat/xos-47",
     started: "2026-06-09T12:00:00Z",
+    // XOS-364: claim stamps heartbeat == started. Kept as a strict toEqual rather than
+    // relaxed to toMatchObject -- this assertion caught the schema change, which is
+    // exactly its job, and loosening it would spend that for nothing.
+    heartbeat: "2026-06-09T12:00:00Z",
     worktree: "/tmp/cyborg-xos47",
   });
 });
@@ -418,4 +422,111 @@ test("XOS-414: README states the consequence loudly, and before Ownership", () =
   // "works anywhere". That unqualified claim must not come back.
   expect(readme).not.toMatch(/so installs are portable across machines/i);
   expect(readme).toMatch(/Portable paths are not the same as portable dependencies/i);
+});
+
+
+// XOS-364. `heartbeatTicket` had NO test of any kind before this, which is how the marker
+// never learned about heartbeats: the Linear comment was refreshed and the local file that
+// the PreToolUse gates actually read was left at its claim-time stamp forever.
+test("XOS-364: heartbeat moves the marker's liveness stamp and preserves started", async () => {
+  const home = tempHome();
+  const issue: MockIssue = {
+    id: "issue-hb",
+    identifier: "XOS-364",
+    stateName: "Backlog",
+    comments: [],
+  };
+  const fetch = makeLinearFetch(issue);
+
+  // Claim first, so the SDLC-CLAIM comment and the marker are both created by the real code
+  // path rather than hand-seeded -- a seeded comment tests the mock, not the handler.
+  const claimed = await processInput(
+    { action: "claim", ticket: "XOS-364", session: "session-hb", branch: "fix/x", host: "h", worktree: "/tmp/wt-364" },
+    { env: { LINEAR_API_KEY: "k" }, fetch, homeDir: home, now: new Date("2026-06-09T12:00:00Z") }
+  );
+  expect(claimed.verdict).toBe("PASS");
+
+  const markerPath = join(home, ".ship-feature", "active", "session-hb.json");
+  expect(JSON.parse(readFileSync(markerPath, "utf8")).heartbeat).toBe("2026-06-09T12:00:00Z");
+
+  const beat = await processInput(
+    { action: "heartbeat", ticket: "XOS-364", session: "session-hb", host: "h" },
+    { env: { LINEAR_API_KEY: "k" }, fetch, homeDir: home, now: new Date("2026-06-09T15:30:00Z") }
+  );
+  expect(beat.verdict).toBe("PASS");
+
+  const marker = JSON.parse(readFileSync(markerPath, "utf8"));
+  expect(marker.heartbeat).toBe("2026-06-09T15:30:00Z");
+  expect(marker.started).toBe("2026-06-09T12:00:00Z");
+  expect(marker.ticket).toBe("XOS-364");
+
+  // A heartbeat payload carries no branch/worktree, so the refresh must MERGE rather than
+  // rebuild from input. Dogfooding the first version of this change emitted
+  // `"branch": "", "worktree": ""` over a claim that had set them -- and cost-routing-gate
+  // scopes on `worktree`, so blanking it silently unscopes that gate mid-run.
+  expect(marker.branch).toBe("fix/x");
+  expect(marker.worktree).toBe("/tmp/wt-364");
+});
+
+test("XOS-364: heartbeat does NOT refresh the marker when another session holds the ticket", async () => {
+  const home = tempHome();
+  const issue: MockIssue = {
+    id: "issue-hb2",
+    identifier: "XOS-364",
+    stateName: "In Progress",
+    comments: [
+      {
+        id: "comment-other",
+        body: claimBody("other-session", isoMinutesAgo(2)),
+        createdAt: isoMinutesAgo(2),
+        updatedAt: isoMinutesAgo(2),
+      },
+    ],
+  };
+
+  const result = await processInput(
+    { action: "heartbeat", ticket: "XOS-364", session: "session-loser", host: "h" },
+    { env: { LINEAR_API_KEY: "k" }, fetch: makeLinearFetch(issue), homeDir: home, now: new Date("2026-06-09T12:00:00Z") }
+  );
+
+  expect(result.message).toContain("WARN");
+  // A session that does not hold the ticket must not acquire local liveness: refreshing
+  // here would let a lost claim keep looking live to every PreToolUse gate on the machine.
+  expect(existsSync(join(home, ".ship-feature", "active", "session-loser.json"))).toBe(false);
+});
+
+
+test("XOS-364: a traversal-shaped session id cannot escape the active directory", async () => {
+  const home = tempHome();
+  const issue: MockIssue = { id: "issue-tr", identifier: "XOS-364", stateName: "Backlog", comments: [] };
+
+  const result = await processInput(
+    {
+      action: "claim",
+      ticket: "XOS-364",
+      session: "../../../../etc/passwd",
+      branch: "fix/x",
+      host: "h",
+      worktree: "/tmp/wt-364",
+    },
+    { env: { LINEAR_API_KEY: "k" }, fetch: makeLinearFetch(issue), homeDir: home, now: new Date("2026-06-09T12:00:00Z") }
+  );
+
+  // Whatever the verdict, nothing may be written outside ~/.ship-feature/active. The
+  // sanitizer flattens the separators, so the marker lands inside as a flat filename.
+  expect(existsSync(join(home, "etc", "passwd"))).toBe(false);
+  expect(existsSync("/etc/passwd.json")).toBe(false);
+  if (result.verdict === "PASS") {
+    const dir = join(home, ".ship-feature", "active");
+    const written = readdirSync(dir);
+    expect(written.length).toBe(1);
+    // The sanitizer FLATTENS rather than rejects, so the name keeps literal dots:
+    // "../../../../etc/passwd" -> ".._.._.._.._etc_passwd.json". That is correct and
+    // harmless -- dots in a flat filename are just characters. What must hold is that no
+    // SEPARATOR survived, so the entry is a direct child of the active directory and
+    // cannot denote a path above it.
+    expect(written[0]).not.toContain("/");
+    expect(written[0]).not.toContain("\\");
+    expect(dirname(resolve(join(dir, written[0] as string)))).toBe(resolve(dir));
+  }
 });

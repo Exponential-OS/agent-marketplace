@@ -14,9 +14,9 @@
  *      Reads {action, ticket, session, branch?, host?, worktree?},
  *      returns the claim verdict JSON.
  */
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { homedir } from "os";
-import { join } from "path";
+import { dirname, join, resolve } from "path";
 
 export const SLUG = "sdlc-work-claim";
 export const STALE_MIN = 30;
@@ -509,11 +509,41 @@ function activeMarkerDir(options: ProcessOptions): string {
   return join(options.homeDir ?? homedir(), ".ship-feature", "active");
 }
 
+/**
+ * The marker path for a session, resolved and then VERIFIED to sit directly inside the
+ * active directory.
+ *
+ * `safeMarkerName` already strips everything outside [A-Za-z0-9_.-], so no separator or
+ * `..` segment can survive it. This adds the check after resolution rather than trusting
+ * the character filter alone: the filter and the I/O sink are in different functions, and
+ * a future edit to one cannot see the other. Resolving and comparing is the containment
+ * guarantee the sink actually needs, and it is the canonical remediation for path
+ * injection into an I/O call. Throws rather than returning a fallback path -- silently
+ * redirecting a write is how one bug becomes two.
+ */
 function activeMarkerPath(input: NormalizedInput, options: ProcessOptions): string {
-  return join(activeMarkerDir(options), safeMarkerName(input.session));
+  const dir = resolve(activeMarkerDir(options));
+  const path = resolve(join(dir, safeMarkerName(input.session)));
+  if (dirname(path) !== dir) {
+    throw new Error(
+      "WHAT: refusing to touch a work-claim marker outside the active directory (" +
+        path +
+        " is not directly inside " +
+        dir +
+        "). HOW: this is an internal invariant -- the session id is sanitized before use, " +
+        "so a failure here means the active-directory resolution changed; file a ticket " +
+        "rather than widening the check."
+    );
+  }
+  return path;
 }
 
-function writeActiveMarker(input: NormalizedInput, started: string, options: ProcessOptions): void {
+function writeActiveMarker(
+  input: NormalizedInput,
+  started: string,
+  options: ProcessOptions,
+  heartbeat: string = started
+): void {
   const dir = activeMarkerDir(options);
   mkdirSync(dir, { recursive: true });
   writeFileSync(
@@ -524,12 +554,79 @@ function writeActiveMarker(input: NormalizedInput, started: string, options: Pro
         session: input.session,
         branch: input.branch ?? "",
         started,
+        // XOS-364. `started` is a BIRTH timestamp; the local gates need a LIVENESS one.
+        // Measured 2026-12-12: 55 markers on one machine, 0 carrying any heartbeat field,
+        // 55 carrying `started`, and 0 fresh by the 4h ACTIVE_TTL. ship-feature-gate's only
+        // allow-path is `hasFreshActiveMarker() -> PASS, else BLOCK`, so with every marker
+        // stale by construction it blocked every shipping-class command -- including inside
+        // the live /ship-feature run it exists to permit. Both consumer READMEs already
+        // documented heartbeat-based freshness; only the code disagreed.
+        heartbeat,
         worktree: input.worktree ?? "",
       },
       null,
       2
     ) + "\n"
   );
+}
+
+/**
+ * Move the local marker's heartbeat forward. Called ONLY after the Linear comment update
+ * has succeeded, which is the authoritative proof this session still holds the ticket --
+ * so a marker that is missing here is recreated rather than skipped: its single job is to
+ * tell the local gates that a run is live, and Linear has just confirmed that it is.
+ *
+ * `started` is preserved from the existing file when readable, so claim age stays
+ * observable separately from liveness. Failures are swallowed: a heartbeat that cannot
+ * touch the disk must not fail the claim operation, whose source of truth is Linear.
+ */
+function refreshActiveMarkerHeartbeat(input: NormalizedInput, now: Date, options: ProcessOptions): void {
+  const path = activeMarkerPath(input, options);
+  const beat = isoNow(now);
+
+  // MERGE into the existing marker rather than rebuilding it from `input`. A heartbeat
+  // payload carries {action, ticket, session, host} and typically no branch or worktree, so
+  // reconstructing from input silently blanked both -- caught by dogfooding this change:
+  // the first real heartbeat emitted `"branch": "", "worktree": ""` over a claim that had
+  // set them. That is not cosmetic: cost-routing-gate SCOPES on the marker's `worktree`
+  // ("a fresh marker with an existing worktree, cwd, or repo scope"), so a blanked worktree
+  // silently unscopes the gate mid-run -- replacing one invisible failure with another.
+  // Preserve the KNOWN fields explicitly rather than spreading the parsed object. The
+  // marker is untrusted input -- anything on the machine can write to ~/.ship-feature -- so
+  // the refresh copies the five fields of the schema and drops anything else, instead of
+  // propagating whatever keys a file happens to carry back onto disk under this session's
+  // name. It is also a 6-field schema: there is nothing to gain from a spread.
+  try {
+    const existing = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    if (existing && typeof existing === "object" && !Array.isArray(existing)) {
+      const str = (value: unknown, fallback: string): string =>
+        typeof value === "string" && value.trim() ? value : fallback;
+      writeFileSync(
+        path,
+        JSON.stringify(
+          {
+            ticket: str(existing["ticket"], input.ticket),
+            session: str(existing["session"], input.session),
+            branch: str(existing["branch"], input.branch ?? ""),
+            started: str(existing["started"], beat),
+            heartbeat: beat,
+            worktree: str(existing["worktree"], input.worktree ?? ""),
+          },
+          null,
+          2
+        ) + "\n"
+      );
+      return;
+    }
+  } catch {
+    // unreadable or absent -- fall through and write a fresh marker from input
+  }
+
+  try {
+    writeActiveMarker(input, beat, options, beat);
+  } catch {
+    // disk unavailable; Linear remains the source of truth for the claim
+  }
 }
 
 function removeActiveMarker(input: NormalizedInput, options: ProcessOptions): void {
@@ -755,7 +852,12 @@ async function claimTicket(client: LinearClient, input: NormalizedInput, now: Da
   return passOutput(input.action, input.ticket, input.session, 0, false, "PASS: ticket " + input.ticket + " is claimed by this session." + reclaimed);
 }
 
-async function heartbeatTicket(client: LinearClient, input: NormalizedInput, now: Date): Promise<ClaimOutput> {
+async function heartbeatTicket(
+  client: LinearClient,
+  input: NormalizedInput,
+  now: Date,
+  options: ProcessOptions = {}
+): Promise<ClaimOutput> {
   const issue = await client.issueByIdentifier(input.ticket);
   const current = canonicalClaim(issue);
   const age = heartbeatAgeMin(current?.claim ?? null, now);
@@ -774,6 +876,10 @@ async function heartbeatTicket(client: LinearClient, input: NormalizedInput, now
   }
 
   await client.updateComment(current.comment.id, claimBody(input, current.claim.started, isoNow(now)));
+  // XOS-364: mirror the heartbeat to the local marker the PreToolUse gates read. Only on
+  // this path -- the WARN early-returns above mean this session does NOT hold the ticket,
+  // and refreshing a marker there would keep a lost claim looking live to local gates.
+  refreshActiveMarkerHeartbeat(input, now, options);
   return passOutput(input.action, input.ticket, input.session, 0, false, "PASS: heartbeat refreshed for ticket " + input.ticket + ".");
 }
 
@@ -865,7 +971,7 @@ export async function processInput(raw: ClaimInput, options: ProcessOptions = {}
 
     if (input.action === "check") return await checkClaim(client, input, now);
     if (input.action === "claim") return await claimTicket(client, input, now, options);
-    if (input.action === "heartbeat") return await heartbeatTicket(client, input, now);
+    if (input.action === "heartbeat") return await heartbeatTicket(client, input, now, options);
     if (input.action === "release") return await releaseTicket(client, input, now, options);
     return await completeTicket(client, input, options);
   } catch (err) {

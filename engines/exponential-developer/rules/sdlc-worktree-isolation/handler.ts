@@ -138,6 +138,113 @@ function readSharedReposFromManifest(): string[] {
   }
 }
 
+/** What this gate is ACTUALLY defending, and whether that is a real git repository.
+ *
+ * XOS-478 audit: the shipped default is `~/cyborg`. On the machine this plugin was built on
+ * that path exists as a stub holding one subdirectory and no `.git`, while the real shared
+ * working copy is a different path entirely. So the gate resolved a path, found no repo there,
+ * matched no cwd, and returned `{}` for every command -- protection that reads as ON in
+ * `hooks.json`, passes its own 22 tests, and is cited by the SDLC WORK-CLAIM INVARIANT, while
+ * blocking nothing from any cwd.
+ *
+ * A plugin shipping to other people cannot know where their shared checkout is, so the fix is
+ * NOT a better hardcoded default -- it is refusing to be silent about defending nothing. This
+ * reports once at SessionStart; it deliberately does not change which commands BLOCK, because
+ * widening that is a policy decision (see the ticket) and a per-command warning is the
+ * accurate-noise failure that gets gates deleted. */
+export interface SharedRepoCoverage {
+  configured: string;
+  resolved: string;
+  exists: boolean;
+  isGitRepo: boolean;
+  /** The configured form starts with `~`, which `expandPath` does NOT expand, so the matcher
+   * resolves it against cwd and can never match the intended directory. Reported separately
+   * because the filesystem check below expands it: without this flag the report would say a
+   * path exists while the gate is looking somewhere else entirely. */
+  tildeNotExpandedByMatcher: boolean;
+  /** Relative config: resolves against whatever cwd the process has, so this snapshot need not
+   * match what a later invocation resolves. Unmatchable for reporting purposes, but it is a
+   * DIFFERENT cause from the tilde case and says so. */
+  relativeToCwd: boolean;
+}
+
+export function sharedRepoCoverage(repos: string[] = readSharedReposFromManifest(), cwd = process.cwd()): SharedRepoCoverage[] {
+  return repos.map((configured) => {
+    const tildeNotExpandedByMatcher = configured.startsWith("~");
+    // A RELATIVE config resolves against whatever cwd the process has, so this snapshot
+    // (SessionStart's cwd) need not match what a later PreToolUse invocation resolves. Treated
+    // like the ~ case: reported as unmatchable rather than asserted as covered.
+    const relativeToCwd = !tildeNotExpandedByMatcher && !isAbsolute(configured);
+    // Expand `~` for the FILESYSTEM check so the report describes reality, and flag it above
+    // so the report also describes what the matcher will do with it.
+    const forFilesystem = tildeNotExpandedByMatcher
+      ? join(homedir(), configured.slice(1).replace(/^\/+/, ""))
+      : configured;
+    let resolved = forFilesystem;
+    try {
+      resolved = expandPath(forFilesystem, cwd, {});
+    } catch {
+      /* keep the expanded form: an unresolvable path is reported, not thrown */
+    }
+    const exists = existsSync(resolved);
+    // A WORKING COPY has `.git` (dir for a primary checkout, file for a linked worktree).
+    // A directory inside a repo does NOT, which is the other half of this audit: the cyborg
+    // copy of this rule points at a SUBDIRECTORY, so the repo root -- the most natural cwd for
+    // a mutating command -- was never covered even where its path was otherwise right.
+    const isGitRepo = exists && existsSync(join(resolved, ".git"));
+    return { configured, resolved, exists, isGitRepo, tildeNotExpandedByMatcher, relativeToCwd };
+  });
+}
+
+/** Describes what the matcher CAN match, which is a narrower claim than "you are protected".
+ *
+ * The first version of this said "defending NOTHING - no git mutation can be blocked from any
+ * cwd" whenever no configured path was a git working-copy ROOT. A cross-family jury showed
+ * that is false, and I had the counter-evidence in hand already: the matcher prefix-matches a
+ * cwd against the configured path, so a path that is a SUBDIRECTORY of a repo still blocks
+ * mutations whose cwd sits under it. Claiming otherwise is the same overclaim this gate was
+ * being fixed for, one layer up.
+ *
+ * So each line now states only what is checkable, and the aggregate warning fires only when NO
+ * configured path EXISTS -- the one case where nothing can match. */
+export function coverageReport(coverage: SharedRepoCoverage[] = sharedRepoCoverage()): string[] {
+  const lines = coverage.map((c) => {
+    const prefix = `sdlc-worktree-isolation: ${c.configured}`;
+    if (c.tildeNotExpandedByMatcher) {
+      return `${prefix} - this matcher does not expand ~, so it is resolved against the current directory, NOT ${c.resolved}. Use an absolute path.`;
+    }
+    if (c.relativeToCwd) {
+      return `${prefix} is relative, so it resolves against whatever directory each invocation runs in. Use an absolute path.`;
+    }
+    if (!c.exists) {
+      return `${prefix} does not exist, so no directory can match it.`;
+    }
+    if (!c.isGitRepo) {
+      return `${prefix} exists but is not a git working copy (no .git). Mutations under it still match; if you meant a shared checkout, point at the directory that CONTAINS .git.`;
+    }
+    return `${prefix} - matching mutations under this working copy.`;
+  });
+  if (coverage.length === 0) {
+    lines.push(
+      "WARNING: shared-checkout isolation has no shared repository configured, so no git " +
+      "mutation can be blocked. Set shared_repos in rules/sdlc-worktree-isolation/manifest.json " +
+      "to your shared checkout's ROOT (the directory containing .git), then start a new session."
+    );
+  } else if (!coverage.some((c) => c.exists && !c.tildeNotExpandedByMatcher && !c.relativeToCwd)) {
+    lines.push(
+      "WARNING: shared-checkout isolation can match NOTHING - every configured path above is " +
+      "missing, relative, or a ~ form this matcher does not expand. Use an absolute path to your shared " +
+      "checkout's ROOT in rules/sdlc-worktree-isolation/manifest.json, then start a new session."
+    );
+  } else if (!coverage.some((c) => c.isGitRepo && !c.tildeNotExpandedByMatcher && !c.relativeToCwd)) {
+    lines.push(
+      "NOTE: no configured path is a git working-copy root, so these may not be the shared " +
+      "checkout you meant. Mutations under them are still matched."
+    );
+  }
+  return lines;
+}
+
 function log(output: HandlerOutput, options: ProcessOptions): void {
   const path = options.logPath ?? LOG_PATH;
   const rec = {
@@ -706,6 +813,19 @@ async function main(): Promise<void> {
   // JSON, so hook mode takes the exit-0 route; a direct CLI caller still gets 1, which
   // is what scripts and tests expect.
   process.exit(mode === "hook" ? 0 : 1);
+}
+
+if (import.meta.main && process.argv[2] === "--report") {
+  // SessionStart coverage report. Exits 0 even on failure: this runs at SessionStart, not
+  // PreToolUse, so it cannot block anything either way -- but a non-zero SessionStart hook is
+  // noise at the top of every session, and a report that cannot be produced is not a reason to
+  // shout. The error text still goes to stdout so the failure is visible rather than silent.
+  try {
+    for (const line of coverageReport()) process.stdout.write(line + "\n");
+  } catch (err) {
+    process.stdout.write(`sdlc-worktree-isolation: coverage report failed: ${String(err)}\n`);
+  }
+  process.exit(0);
 }
 
 if (import.meta.main) {

@@ -207,14 +207,21 @@ function parseTimeMs(value: unknown): number | null {
 }
 
 function markerFreshnessMs(path: string, marker: Record<string, unknown>, fs: FileSystemLike): number | null {
-  const startedMs = parseTimeMs(marker["started"]);
-  if (startedMs !== null) return startedMs;
-
+  // XOS-364: heartbeat FIRST. This used to read `started` first and return, which made the
+  // heartbeat branch below unreachable for every marker ever written -- `writeActiveMarker`
+  // always emits `started`. The README has always documented this as "a fresh marker
+  // (`heartbeat` less than 30 minutes old)"; the order below is what makes that true.
+  //
+  // Backward compatible by construction: a marker with no heartbeat field (every marker
+  // written before this change) still resolves through `started` exactly as before.
   const heartbeatFields = ["heartbeat", "heartbeat_at", "heartbeatAt", "last_heartbeat", "lastHeartbeat"];
   for (const field of heartbeatFields) {
     const ms = parseTimeMs(marker[field]);
     if (ms !== null) return ms;
   }
+
+  const startedMs = parseTimeMs(marker["started"]);
+  if (startedMs !== null) return startedMs;
 
   try {
     return fs.statSync(path).mtimeMs;
@@ -488,7 +495,18 @@ export async function runCli(): Promise<void> {
 
   const output = processInput(input);
   emit(output, mode);
-  process.exit(output.verdict === "BLOCK" ? 1 : 0);
+  // XOS-478 contract, mirrored from sdlc-worktree-isolation (the one wired gate that has
+  // it). `exit 1` is a NON-BLOCKING PreToolUse error: the host discards the stdout deny
+  // JSON and runs the tool anyway. emit() has already written that JSON, so hook mode must
+  // exit 0 for the deny to be honoured. A direct CLI caller still gets 1, which is what
+  // scripts and tests expect.
+  //
+  // This gate is deliberately unwired today (hooks/wire-coverage.json), so the change has
+  // no behavioural effect right now. That is exactly why it is worth fixing now rather than
+  // later: whoever wires it would otherwise get a gate that reports BLOCK and refuses
+  // nothing, which is the failure mode that hid this for three gates at once.
+  if (output.verdict !== "BLOCK") process.exit(0);
+  process.exit(mode === "hook" ? 0 : 1);
 }
 
 if (import.meta.main) {

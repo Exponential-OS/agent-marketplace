@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
-import { processInput, type ProcessOptions } from "./handler";
+import { coverageReport, processInput, sharedRepoCoverage, type ProcessOptions } from "./handler";
 
 const fakeHome = "/Users/tester";
 const sharedRepoName = "cyborg";
@@ -237,6 +237,99 @@ test("HOST CONTRACT: stdout contains exactly one JSON document and one terminati
     expect(r.stdout.split("\n")).toHaveLength(2);
   }
 });
+
+
+// ─── XOS-478: the gate was defending a path with no .git, and said nothing ───
+//
+// Measured against the shipped default: it resolved a path, found no repository, matched no
+// cwd, and returned {} for EVERY command -- while reading as active in hooks.json, passing
+// these very tests, and being cited by the SDLC WORK-CLAIM INVARIANT.
+//
+// These tests assert what the report CLAIMS, and the claim is deliberately narrow. The first
+// version said "defending NOTHING - no git mutation can be blocked from any cwd" whenever no
+// configured path was a working-copy ROOT; a cross-family jury showed that is false, because
+// the matcher prefix-matches a cwd against the configured path, so a SUBDIRECTORY config still
+// blocks mutations beneath it. Overclaiming here would be the same defect this gate was being
+// fixed for, one layer up.
+function gitRepoFixture(): { root: string; cleanup: () => void } {
+  const root = mkdtempSync(join(tmpdir(), "xos478-repo-"));
+  mkdirSync(join(root, ".git"), { recursive: true });
+  return { root, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+test("XOS-478 a real working copy reports as matching, with no warning", () => {
+  const f = gitRepoFixture();
+  try {
+    const cov = sharedRepoCoverage([f.root]);
+    expect(cov[0]).toMatchObject({ exists: true, isGitRepo: true, tildeNotExpandedByMatcher: false, relativeToCwd: false });
+    const lines = coverageReport(cov).join("\n");
+    expect(lines).toContain("matching mutations under this working copy");
+    expect(lines).not.toContain("WARNING");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("XOS-478 a SUBDIRECTORY is noted, NOT claimed to block nothing", () => {
+  // The jury's correction. It is not a working-copy root, so it may not be the shared checkout
+  // the operator meant -- but mutations under it ARE still matched, and the report must say so.
+  const f = gitRepoFixture();
+  try {
+    const inner = join(f.root, "sub");
+    mkdirSync(inner, { recursive: true });
+    const lines = coverageReport(sharedRepoCoverage([inner])).join("\n");
+    expect(lines).toContain("not a git working copy");
+    expect(lines).toContain("Mutations under it still match");
+    expect(lines).toContain("NOTE:");
+    expect(lines).not.toContain("can match NOTHING");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("XOS-478 a missing path cannot match, and that IS claimable", () => {
+  const lines = coverageReport(sharedRepoCoverage([join(tmpdir(), "xos478-definitely-absent")])).join("\n");
+  expect(lines).toContain("does not exist, so no directory can match it");
+  expect(lines).toContain("can match NOTHING");
+});
+
+test("XOS-478 a ~ path is unmatchable even when the directory exists", () => {
+  const cov = sharedRepoCoverage(["~/"]);
+  expect(cov[0].tildeNotExpandedByMatcher).toBe(true);
+  const lines = coverageReport(cov).join("\n");
+  expect(lines).toContain("does not expand ~");
+  expect(lines).toContain("can match NOTHING");
+});
+
+test("XOS-478 a RELATIVE path says relative, not tilde", () => {
+  const cov = sharedRepoCoverage(["some/relative/path"]);
+  expect(cov[0]).toMatchObject({ relativeToCwd: true, tildeNotExpandedByMatcher: false });
+  const lines = coverageReport(cov).join("\n");
+  expect(lines).toContain("is relative");
+  expect(lines).not.toContain("does not expand ~");
+});
+
+test("XOS-478 no configured repository at all says so explicitly", () => {
+  expect(coverageReport(sharedRepoCoverage([])).join("\n")).toContain("no shared repository configured");
+});
+
+test("XOS-478 one valid working copy among invalid entries is coverage", () => {
+  const f = gitRepoFixture();
+  try {
+    const lines = coverageReport(sharedRepoCoverage([f.root, join(tmpdir(), "xos478-absent")])).join("\n");
+    expect(lines).toContain("matching mutations under this working copy");
+    expect(lines).not.toContain("WARNING");
+  } finally {
+    f.cleanup();
+  }
+});
+
+
+// ─── merged from origin/main (XOS-492) during the 2026-12-13 rebase ───
+// Appended rather than spliced in place: the conflict boundary cut through a test
+// function on this side, so inserting main's block at the conflict point separated a
+// test body from its closing `});` and the file stopped parsing. Both sides are purely
+// additive and bun does not care about test order, so main's block lives at the end.
 
 // --- XOS-492: the designation was a path someone had to be told, and both hand-written
 // values were wrong. The shipped default pointed at a one-entry stub directory; the other

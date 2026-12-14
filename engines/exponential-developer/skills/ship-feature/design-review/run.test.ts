@@ -4,6 +4,7 @@ import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
 import {
   classifyAdjustment,
+  manifestSummary,
   parseStructuredVerdict,
   resolvePrimaryReviewerModel,
   resolveReviewerCandidates,
@@ -1031,4 +1032,110 @@ test("skip contract unchanged", () => {
 
 test("no detectors: codeWorkSignals is not exported", () => {
   expect(Object.hasOwn(reviewModule, "codeWorkSignals")).toBe(false);
+});
+
+
+
+// ─── XOS-442: the mechanical allowlist was reachable by traversal and by absolute paths ───
+//
+// What ships is the HALF that is provably a tightening. Prose extraction is left exactly as
+// origin/main had it, after three attempts to fix it each traded one blind-spot class for
+// another -- see the note above pathMatches in run.ts, and the KNOWN-OPEN tests at the end.
+const XOS442_CLAIM = "I claim this change is mechanical-only.";
+const xos442 = (body: string) => shouldSkip(`${XOS442_CLAIM}\n${body}`);
+
+test("XOS-442 a path that escapes the repo root is never mechanical", () => {
+  // Normalising alone does NOT close these: the `.md` suffix and basename rules never looked
+  // at position, so `../outside/README.md` was mechanical on suffix and `docs/../../VERSION`
+  // on basename. These four are the ones that actually fire.
+  for (const body of [
+    "~ modified docs/../src/auth.ts",
+    "~ modified ../outside/README.md",
+    "~ modified docs/../../VERSION",
+    "~ modified docs/..\\src\\auth.ts",
+  ]) {
+    expect(xos442(body)).toMatchObject({ skip: false });
+  }
+  // an inner .. that stays inside docs/ is still legitimately mechanical
+  expect(xos442("~ modified docs/sub/../guide.md")).toMatchObject({ skip: true });
+});
+
+test("XOS-442 KNOWN-OPEN: an ABSOLUTE path still skips, because extraction strips the prefix", () => {
+  // ⚠ PINNED AS OPEN. No alternative in the extraction regex can begin with a separator, so
+  // `/etc/foo.md` arrives as `etc/foo.md` and `C:/outside/README.md` as `outside/README.md` --
+  // already relative-looking by the time isMechanicalPath sees them. I tried restoring the
+  // leading separator during extraction; it false-blocked `docs\\guide.md` (legitimately
+  // mechanical on main) and a URL in a comment. Part of the open extraction class.
+  expect(manifestSummary("~ modified /etc/foo.md").paths).toEqual(["etc/foo.md"]);
+  expect(manifestSummary("~ modified C:/outside/README.md").paths).toEqual(["outside/README.md"]);
+  expect(xos442("~ modified /etc/foo.md")).toMatchObject({ skip: true });
+});
+
+test("XOS-442 the * marker is scanned, and (none) no longer eats its own line", () => {
+  // Both are safe-direction: they can only make MORE paths visible, which can only cause more
+  // review. Neither has a false-block surface.
+  expect(manifestSummary("* modified src/auth.ts").paths).toEqual(["src/auth.ts"]);
+  expect(manifestSummary("\u2022 modified src/auth.ts").paths).toEqual(["src/auth.ts"]);
+  expect(xos442("* modified src/auth.ts\n~ modified README.md")).toMatchObject({ skip: false });
+  expect(manifestSummary("~ modified src/auth.ts -- handle (none) token case").paths).toEqual(["src/auth.ts"]);
+  // a (none) VALUE still declares an empty category
+  for (const line of ["- removed: (none)", "\u2212 (none)", "\u2699 migrated: (none)"]) {
+    expect(xos442(`~ modified README.md\n${line}`)).toMatchObject({ skip: true });
+  }
+});
+
+test("XOS-442 NO REGRESSION: a decorated non-mechanical path is still seen", () => {
+  // The guard against my own failed redesign. Whole-token matching made every one of these
+  // invisible, so a source file paired with one mechanical README.md SKIPPED review.
+  for (const body of [
+    "~ modified **src/auth.ts**\n~ modified README.md",
+    "~ modified [a](src/auth.ts)\n~ modified README.md",
+    "~ modified src/auth.ts:42\n~ modified README.md",
+    "+src/auth.ts\n~ modified README.md",
+  ]) {
+    expect(xos442(body)).toMatchObject({ skip: false });
+  }
+});
+
+test("XOS-442 NO FALSE BLOCK: a genuinely mechanical manifest still skips", () => {
+  // This direction matters as much as the other: a gate that fails on correct input trains
+  // people to ignore it. An earlier version of this fix blocked on ordinary Markdown bullets
+  // and `---` separators, and whole-token matching blocked `**README.md**` and `docs\guide.md`.
+  for (const body of [
+    "~ modified README.md",
+    "~ modified docs/guide.md",
+    "~ modified CHANGELOG.md\n~ modified package.json",
+    "~ modified **README.md**",
+    "~ modified docs/guide(v2).md",
+    "~ modified README.md\n- Note: docs only",
+    "~ modified README.md\n---",
+    "~ modified README.md (typo fix)",
+    "~ modified docs/guide.md\n- updated wording throughout",
+  ]) {
+    expect(xos442(body)).toMatchObject({ skip: true });
+  }
+});
+
+test("XOS-442 KNOWN-OPEN: prose extraction still misreads and still misses files", () => {
+  // ⚠ PINNED AS OPEN, NOT AS CORRECT. Every case here SKIPS review on a change that touches
+  // real code, or reports a path that is not the real filename. None is fixed, by decision.
+  //
+  // Substring identity -- the reported path is a fragment of the real filename:
+  expect(manifestSummary("~ modified VERSION_check").paths).toEqual(["VERSION"]);
+  expect(manifestSummary("~ modified README.md.ts").paths).toEqual(["README.md"]);
+  // Extension-less names carry no slash and no extension, so nothing identifies them:
+  for (const invisible of ["Jenkinsfile", "CODEOWNERS", "Procfile", "BUILD"]) {
+    expect(manifestSummary(`~ modified ${invisible}`).paths).toEqual([]);
+    expect(xos442(`~ modified ${invisible}\n~ modified README.md`)).toMatchObject({ skip: true });
+  }
+  // A multi-name line resolves the names it recognises and drops the rest:
+  expect(xos442("~ modified Jenkinsfile, README.md")).toMatchObject({ skip: true });
+  //
+  // Three designs have now traded one blind-spot class for another here, after XOS-415 spent
+  // five review rounds doing the same: \b-anchoring missed `VERSION-check` because `-` is not
+  // a word character; whole-token matching made leading separators and every Markdown
+  // decoration invisible; a "declaration resolving to no path blocks" rule false-blocked
+  // ordinary bullets. The fix XOS-442 actually asks for is a machine-readable block the author
+  // fills in, or paths derived from the git diff -- which changes what every author writes and
+  // is Anand's decision. INVERT these assertions when that lands; do not delete them.
 });

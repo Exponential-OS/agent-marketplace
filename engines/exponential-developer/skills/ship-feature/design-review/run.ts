@@ -438,20 +438,57 @@ function parseBooleanFlag(text: string, names: string[]): boolean {
   return false;
 }
 
+/** ⚠ ORIGIN/MAIN'S REGEX, DELIBERATELY UNCHANGED. Read the note below before touching it.
+ *
+ * It reports paths that are SUBSTRINGS of the real filename -- `VERSION_check` -> `VERSION`,
+ * `VERSION-check` -> `VERSION`, `README.md.ts` -> `README.md`. Those are real bugs (XOS-442).
+ * They are NOT fixed here, and that is a decision, not an oversight.
+ *
+ * I replaced this with whole-token matching and a cross-family jury found the replacement
+ * made a different set of files INVISIBLE instead: a leading separator (`/src/auth.ts`) and
+ * every Markdown decoration (`**src/auth.ts**`, `[a](src/auth.ts)`, `src/auth.ts:42`,
+ * `+src/auth.ts`) stopped resolving, so a non-mechanical source file paired with one
+ * mechanical README.md SKIPPED review -- a straight regression -- while `**README.md**` and
+ * `docs\guide.md` began FALSE-BLOCKING. Two of the tests I wrote for it passed vacuously,
+ * never reaching the code they named.
+ *
+ * That is the third design in this ticket to trade one blind-spot class for another, after
+ * XOS-415 spent five review rounds doing the same. The conclusion XOS-442 already reached is
+ * the right one: prose extraction cannot be made correct by patching, and the fix is the
+ * redesign it asks for -- a machine-readable block the author fills in, or paths derived from
+ * the git diff. That changes what every author writes and is Anand's call.
+ *
+ * So extraction is left exactly as it was, and what ships is only the half that is provably a
+ * TIGHTENING with no new invisibility and no false blocks: see isMechanicalPath below. */
 function pathMatches(line: string): string[] {
+  // ⚠ I ALSO TRIED restoring a leading separator here, so that `/etc/foo.md` would stop
+  // arriving as `etc/foo.md` and reading as relative. The jury found it false-blocks: on main
+  // `~ modified docs\\guide.md` extracts `guide.md` and correctly skips, and prepending the
+  // `\\` that precedes it produced `/guide.md` -> absolute -> BLOCKED on a legitimate
+  // mechanical change. A URL in a comment (`README.md (see https://x/README.md)`) did the
+  // same. I had claimed it "cannot regress"; it can. So extraction is genuinely untouched and
+  // `/etc/foo.md` stays open with the rest of the extraction bugs.
   const matches = line.match(
     /(?:[A-Za-z0-9_.@-]+\/[A-Za-z0-9_./@+-]+|[A-Za-z0-9_.@+-]+\.(?:md|json|ya?ml|toml|lock|txt)|VERSION|CHANGELOG(?:\.md)?|README(?:\.md)?|package(?:-lock)?\.json|bun\.lockb?|pnpm-lock\.yaml|yarn\.lock)/g
   );
   return matches ?? [];
 }
 
-
 function extractPathsFromManifestText(manifest: string): string[] {
   const paths = new Set<string>();
-  for (const line of manifest.split("\n")) {
-    if (/\(none\)/i.test(line)) continue;
-    if (!/^\s*(?:\+|~|-|\u2212|\u2699)/.test(line)) continue;
-    for (const found of pathMatches(line)) {
+  for (const raw of manifest.split("\n")) {
+    const line = raw.replace(/\r+$/, "");
+    // `*` and U+2022 are scanned alongside + ~ - U+2212 U+2699. Previously a
+    // `* modified src/auth.ts` line was not read as a declaration at all, so the source file
+    // was invisible. Adding a marker can only make MORE paths visible, which can only cause
+    // more review -- the safe direction, with no false-block surface.
+    if (!/^\s*(?:\+|~|-|\u2212|\u2699|\*|\u2022)/.test(line)) continue;
+    // `(none)` appearing ANYWHERE used to drop the WHOLE line, deleting a real path from a
+    // line that merely mentioned the token. It is now dropped only as a STANDALONE token: a
+    // line whose value is exactly `(none)` still contributes nothing (nothing else matches),
+    // while `src/auth.ts -- handle (none) token case` keeps its path. Stripping it
+    // unconditionally would weld the remainder into a different, mechanical-looking name.
+    for (const found of pathMatches(line.replace(/(^|\s)\(none\)(?=\s|$)/gi, "$1 "))) {
       if (found === "added" || found === "modified" || found === "removed" || found === "migrated") continue;
       paths.add(found.replace(/^[`'"]|[`'",]$/g, ""));
     }
@@ -513,17 +550,64 @@ export function manifestSummary(manifest: string | Record<string, unknown>): Man
   };
 }
 
+/** Resolves `.` and `..` segments WITHOUT touching the filesystem, so a prefix check cannot
+ * be defeated by traversal. `"docs/../src/auth.ts".startsWith("docs/")` was true, which let
+ * any file in the repo through the docs/ allowlist. A path that escapes the root keeps its
+ * leading `..` and therefore matches no allowlist prefix -- the safe direction. */
+function normalizeRepoPath(path: string): string {
+  // Backslashes are separators too: `docs/..\\src/auth.ts` split on "/" alone leaves
+  // `..\\src` as one opaque segment, so the traversal survives and the docs/ prefix matches.
+  const unified = path.replace(/\\/g, "/");
+  // An ABSOLUTE path keeps its leading "/" so that no allowlist prefix can match it:
+  // dropping it turned `/docs/auth.ts` into `docs/auth.ts` and made it mechanical.
+  const absolute = unified.startsWith("/");
+  const out: string[] = [];
+  for (const segment of unified.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      if (out.length > 0 && out[out.length - 1] !== "..") out.pop();
+      else out.push("..");
+      continue;
+    }
+    out.push(segment);
+  }
+  const joined = out.join("/");
+  return absolute ? `/${joined}` : joined;
+}
+
+/** Each rule is one predicate over the NORMALISED path and its basename, so adding or reading
+ * a rule does not mean tracing a branch chain. Order is irrelevant: any match means mechanical. */
+const MECHANICAL_RULES: ReadonlyArray<(p: string, base: string) => boolean> = [
+  (p) => p.startsWith("docs/"),
+  (p) => p.endsWith(".md"),
+  (_p, base) => /^(VERSION|CHANGELOG(?:\.md)?|README(?:\.md)?)$/.test(base),
+  (_p, base) => /^(package(?:-lock)?\.json|bun\.lockb?|pnpm-lock\.yaml|yarn\.lock|Cargo\.toml|Cargo\.lock)$/.test(base),
+  (p, base) => p.startsWith(".claude-plugin/") && /^(plugin|marketplace)\.json$/.test(base),
+  (p, base) => p.startsWith(".github/") && /\.(ya?ml)$/.test(base),
+  (p, base) => /\.(json|ya?ml|toml)$/.test(base) && (p.startsWith(".") || /config|settings|manifest/i.test(p)),
+];
+
+/** A path that ESCAPES the repo root cannot be mechanical, whatever its name. This is the live
+ * half of the XOS-442 fix: every rule above is position-blind, so `../outside/README.md` was
+ * mechanical on its `.md` suffix and `docs/../../VERSION` on its basename, and normalising
+ * alone does not close either.
+ *
+ * The `startsWith("/")` arm is the same "escapes the root" idea but is NOT currently reachable
+ * from a prose manifest: no alternative in the extraction regex can begin with a separator, so
+ * `/etc/foo.md` arrives already stripped to `etc/foo.md` and `C:/outside/README.md` to
+ * `outside/README.md`. Those absolute forms are part of the open extraction class, not closed
+ * here -- restoring the separator during extraction false-blocked `docs\guide.md` and URLs.
+ * The arm stays because it is correct and costs nothing if extraction improves; it is
+ * documented as unreachable rather than counted as a fix. */
+function escapesRepoRoot(normalized: string): boolean {
+  return normalized.startsWith("/") || normalized === ".." || normalized.startsWith("../");
+}
+
 function isMechanicalPath(path: string): boolean {
-  const normalized = path.replace(/^\.\//, "");
+  const normalized = normalizeRepoPath(path);
+  if (escapesRepoRoot(normalized)) return false;
   const base = basename(normalized);
-  if (normalized.startsWith("docs/")) return true;
-  if (normalized.endsWith(".md")) return true;
-  if (/^(VERSION|CHANGELOG(?:\.md)?|README(?:\.md)?)$/.test(base)) return true;
-  if (/^(package(?:-lock)?\.json|bun\.lockb?|pnpm-lock\.yaml|yarn\.lock|Cargo\.toml|Cargo\.lock)$/.test(base)) return true;
-  if (normalized.startsWith(".claude-plugin/") && /^(plugin|marketplace)\.json$/.test(base)) return true;
-  if (normalized.startsWith(".github/") && /\.(ya?ml)$/.test(base)) return true;
-  if (/\.(json|ya?ml|toml)$/.test(base) && (normalized.startsWith(".") || /config|settings|manifest/i.test(normalized))) return true;
-  return false;
+  return MECHANICAL_RULES.some((rule) => rule(normalized, base));
 }
 
 // Exact standalone line in the Change manifest; mentioning the claim is not making it.

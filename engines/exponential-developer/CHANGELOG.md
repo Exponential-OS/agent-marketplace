@@ -1,3 +1,406 @@
+## [2.9.0] - 2026-12-12 - receipt template and parser coherence (XOS-484, XOS-474 holes 1–3)
+
+> Rebased onto main 2026-12-13: 2.4.0 shipped while this PR was parked; #59=2.5.0,
+> #56=2.6.0, #54=2.7.0, #57=2.8.0, so this entry is 2.9.0.
+
+- The indent allowance was HALF-APPLIED: attempt detection undented but `malformed()`'s
+  timestamp scan did not, so an indented receipt was detected yet unorderable, and an OLDER
+  indented receipt blocked instead of being reported stale. Both now undent identically.
+- Attempt detection looks only at the first two positions after the marker, not any of the
+  next eight lines, so an ordinary prose bullet reading `- verdict: ...` several lines below
+  a mention no longer counts as a receipt attempt.
+- The block message said the gate checks the block is "recent". There is a +5 minute future
+  ceiling and NO age floor, so a years-old timestamp passes. Reworded to say exactly that.
+
+- **SKILL.md re-synced to the implementation.** The round-8 prose was written for a first,
+  blunter rule ("the marker must be alone on its line") that was then refined in code and
+  never re-synced — this ticket's own doc/code divergence, committed inside the fix for it,
+  and caught by the cross-family tiebreaker. The doc now states the actual rule: an attempt
+  requires a receipt to follow within a window bounded at the next marker, up to three
+  leading spaces are tolerated, and a mangled non-standalone marker line followed by a real
+  heading IS still an attempt.
+- An indented genuine receipt is no longer SILENTLY skipped. Attempt detection tolerates up
+  to three leading spaces — Markdown's own allowance and what the fence rule already uses —
+  so a receipt pasted under a list item is diagnosed rather than vanishing, which was the
+  vanishing-RED failure in a narrower disguise.
+- The block message no longer implies that a well-formed receipt proves a judge ran. It now
+  says plainly that a well-formed block is self-attested and unbound (XOS-474) and that this
+  gate checks only well-formedness, recency and internal consistency.
+- FLOOR 503 -> 504; ship-feature-gate 160 -> 161 tests.
+
+- **Mentioning the receipt marker no longer blocks a valid receipt.** `readJudgeReceipt`
+  admitted any line containing the marker, so a prose mention — with no `- ts:` in its
+  window — became an unorderable malformed block and failed closed, hard-blocking the valid
+  receipt below it. The PR body for this change mentions the marker token and would have
+  blocked itself. A marker now counts as an attempt only when a receipt attempt follows it
+  (the heading, or a `- verdict:` line) within a window bounded at the NEXT marker, so the
+  check cannot borrow the following receipt's lines. Deliberately not keyed on the marker
+  being alone on its line: a mangled `extra <!-- ... -->` line followed by a real heading is
+  still an attempt, because skipping it would let a broken RED vanish behind an older GREEN.
+- **The fence-exclusion claim is corrected to best-effort.** A bare ``` inside an HTML
+  comment flips fence parity so a later fenced receipt reads as live. Accepted knowingly
+  rather than fixed with more Markdown lexing — rounds 2-7 each patched one lexing edge and
+  introduced the next regression — because anyone able to construct it could simply paste the
+  receipt unfenced and pass just as easily. It grants nothing self-attestation does not
+  already grant. Pinned by a test so a future reader does not rediscover it and rebuild the
+  lexer. Real protection against a copied receipt needs binding (XOS-474), not region
+  detection. The handler message and SKILL.md both say so now instead of claiming receipts
+  inside fences do not count.
+- FLOOR 496 -> 503; ship-feature-gate 153 -> 160 tests.
+
+- Round 7 supersedes the comment/code-span visibility rules below: delete HTML
+  comment stripping (reversing round 2) and inline-code-span masking. Hiding a
+  self-attested receipt in a comment is a cosmetic inconsistency, not a bypass:
+  its author can equally type it in plain view. Comment detection caused ordinary
+  prose false positives. Strict placeholder validation already rejects the literal
+  SKILL.md template, even unfenced. Only fenced blocks are excluded now; retain
+  line-ending normalization, unterminated-fence handling, and all receipt semantics.
+- Invert comment-hidden assertions with rationale; extend round-6 prepend/append
+  properties for multiline code, outward-pairing comment backticks, same-line
+  comments/code, escaped backticks, and tab indentation.
+
+- Measured workflow FLOOR rises from 486 to 496 (ship-feature-gate: 143 to
+  153); no coverage reduction. Adversarial single-run milliseconds, before → after:
+  fence 0.757 → 1.195; degraded 0.452 → 0.308; unmatched inline runs
+  0.752 → 0.244; nested reason 1.880 → 1.722; unclosed reason 0.778 → 0.729.
+  These are noisy timings, not a claim that every input became faster.
+- A line-start unmatched fence inside a multiline comment still hides subsequent
+  text under the fences-only rule. Accepting that specific case would require
+  comment-aware fence handling; the conflicting acceptance request is unresolved.
+
+- Round 6: scope backtick pairing to each line; unmatched runs cannot erase later
+  receipts or HTML comment closers across block boundaries. Mask four-space-indented
+  code lines before comment detection. Preserve fences → per-line spans → comments
+  → receipt matching. Document unterminated-fence visibility.
+- Add named prepend/append context invariants, hidden-receipt companions, and the
+  three reported reproductions; prove the context invariant fails with global pairing.
+
+- Round 5 (supersedes ordering/visibility descriptions below): share non-future-first
+  ordering between selection and malformed staleness; equal-timestamp malformed
+  blocks retain the fail-closed guard. A future GREEN cannot hide a real malformed RED.
+- Normalize line endings, strip fences, strip backtick spans, strip HTML comments,
+  then match receipts. Literal comment tokens in code no longer swallow live receipts.
+- Parse balanced DEGRADED reasons in linear time; trailing notes accept parentheses
+  and semicolons. Add regression coverage and re-measure adversarial inputs.
+
+
+- Round 4 (supersedes round-2/3 descriptions below): intact requires at least two
+  distinct families; accept both distinct/distinct families wording and trailing
+  whitespace. Validate family token syntax in every health branch, allowing dots,
+  underscores and slashes; deduplicate case-insensitively for counts.
+- Prefer non-future valid receipts over all future valid receipts; preserve newest-ts
+  and later-block ties within each group. Report RED/degraded history for every
+  winning health/verdict. Authentication remains open under XOS-474.
+- Defensively detect fences before the standalone-marker comment exemption. The
+  reported fence bypass did not reproduce; its regression still blocks.
+- Correct Stage 6 prose: stale malformed blocks are reported, newer/equal or
+  unorderable ones block; describe future ordering and actual gate limitations.
+
+
+- Require the documented `cross_family` line and expose `degraded: true | false | null`.
+  Unknown syntax is malformed, never silently healthy. Validate family tokens and
+  cross-check the intact count; degraded runs need not match attempted family counts.
+- Required rather than optional is deliberate: the four most recent PRs (#50–#53)
+  carry zero cross_family lines, so there is no in-flight usage to break; the gate
+  remains deliberately unwired (wire-coverage.json, XOS-376). Optional let this signal
+  stay dark for five months. This is the cheapest moment to require it; override
+  knowingly if these deployment assumptions change.
+- Exclude backtick/tilde fences, including unterminated fences; reject impossible
+  dates and timestamps over 5 minutes ahead; preserve arbitrary fractional-second ordering.
+- Parse optional artifact SHA-256, without enforcing binding. Head-SHA versus digest
+  verification remains an owner decision, outside this change.
+- Deliberately do not require exactly one receipt: Stage 5.7 reruns legitimately
+  accumulate receipts. Newest timestamp wins; ties use the later block. Fence exclusion
+  closes quoted-template acceptance without breaking reruns.
+- Test the template extracted directly from SKILL.md, plus malformed and forged inputs.
+
+- Round 3: malformed receipts block only when potentially authoritative. Independently
+  validate their timestamps; ignore strictly older malformed blocks only when a valid
+  newer receipt exists, reporting the stale count in the result, merge message, and log.
+  Missing, invalid, future, newer, and equal timestamps still fail closed.
+
+- Round 2: live marked-but-unparseable receipts now return an explicit malformed
+  diagnostic naming the field and source line, and block even alongside valid GREEN.
+  Normalize CRLF/bare CR before scanning; mask HTML comments and fences together,
+  preserving only the standalone live receipt marker comment. Comment backticks
+  cannot alter fence state. DEGRADED accepts emoji variation and plural lanes;
+  intact counts distinct trimmed, lowercased families and requires N >= 1.
+- Future skew is limited to 5 minutes for judge-host/gate-host clock differences.
+  Newest-ts selection (including later-block ties) is unchanged: Stage 5.7 reruns
+  must remain possible, and RED-dominance is an owner policy decision. A newest
+  GREEN/intact receipt exposes earlier RED/degraded conflict in its result, merge
+  message, and log; no routing enforcement is implied.
+- Fence and DEGRADED parsing use linear scans, covered with >100k-character inputs.
+  Receipts remain entirely self-attested; the optional artifact slot is syntax-checked
+  only, never execution evidence or verified binding. XOS-474 remains open.
+## [2.8.0] - 2026-12-12 - the shared-checkout gate was defending a path with no .git, and said nothing (XOS-478)
+
+> Rebased onto main 2026-12-13: 2.4.0 shipped while this PR was parked; #59=2.5.0,
+> #56=2.6.0, #54=2.7.0, so this entry is 2.8.0.
+
+- **Measured, not inferred: this gate blocked nothing from any cwd.** The shipped default is
+  `~/cyborg`. On the machine the plugin was built on that path exists as a stub holding one
+  subdirectory and no `.git`, while the real shared working copy is a different path entirely.
+  So the gate resolved a path, found no repository there, matched no cwd, and returned `{}` for
+  every command — while reading as active in `hooks.json`, passing its own 22 tests, and being
+  cited by the Constitution's SDLC WORK-CLAIM INVARIANT as the filesystem half of collision
+  protection.
+
+  ```
+  cwd=<real shared checkout root>   -> {}   exit 0   no verdict, allowed
+  cwd=~/cyborg (the stub)           -> deny          blocks a directory nobody works in
+  ```
+
+  This is the XOS-315 class at its most expensive: not a check that fails to notice, but a
+  check that notices nothing and reports success. Every audit of it passed.
+
+- **SessionStart now reports what the gate can match**, once per session. Previously it
+  reported only whether Bun was present — i.e. whether the gate *runs*. "Protection is ON" and
+  "protection covers something" are different claims, and only the first was ever being made.
+  Each configured path is named with what is actually checkable about it: a working-copy root
+  ("matching mutations under this working copy"), a path that exists but has no `.git`
+  ("mutations under it still match; if you meant a shared checkout, point at the directory that
+  CONTAINS .git"), a missing path ("no directory can match it"), a `~` form the matcher does not
+  expand, or a relative path that resolves against whatever cwd each invocation has.
+- **The claim is deliberately narrow, after the jury showed my first version overclaimed.** It
+  said `defending NOTHING - no git mutation can be blocked from any cwd` whenever no configured
+  path was a working-copy ROOT. That is false: the matcher PREFIX-matches a cwd against the
+  configured path, so a subdirectory config still blocks mutations beneath it — and I had that
+  evidence in hand, having watched the other copy of this rule deny exactly such a cwd. The
+  hard warning now fires only when nothing can match at all (no config, or every entry missing
+  / relative / `~`); a config that merely isn't a repo root gets a NOTE saying it may not be
+  the checkout you meant and that mutations under it are still matched. Overclaiming in a
+  coverage report is the same defect this gate was being fixed for, one layer up.
+
+- A `~` entry is called out separately: `expandPath` does not expand it, so the matcher
+  resolves it against cwd and can never reach the intended directory. Without that distinction
+  the report would say the path exists while the gate looks somewhere else — true about the
+  filesystem, false about the protection. (The cyborg copy of this rule defaults to a `~` form
+  AND to a subdirectory, which is why the repo ROOT was never covered there either.)
+
+- **Blocking behaviour is deliberately UNCHANGED** — no command blocks that did not block
+  before. Making the gate find the shared checkout by itself (the primary checkout of a repo
+  that has linked worktrees is detectable without any config) would widen what BLOCKS for every
+  user, and a plugin cannot assume that is wanted; a per-command warning instead of a
+  SessionStart one is the accurate-noise failure that gets gates deleted. Both are escalated on
+  the ticket as decisions rather than guessed at here.
+
+- worktree-isolation tests 22 -> 28, mutation-proven: suppressing the warning fails four of
+  them. FLOOR 365 -> 371.
+## [2.6.0] - 2026-12-12 - a path that escapes the repo root is no longer "mechanical" (XOS-442)
+
+> Rebased onto main 2026-12-13: PR #60 shipped 2.4.0 while this PR was parked, and
+> PR #59 claims 2.5.0, so this entry is 2.6.0. Only its number and position changed.
+
+**Scope is deliberately narrow.** Four review rounds shrank it twice; what ships is only the
+part provably free of regressions and false blocks. The ticket's extraction bugs are NOT
+fixed and are pinned by KNOWN-OPEN tests.
+
+- **Every allowlist rule was reachable by a path that escapes the repo.** `isMechanicalPath`
+  tested `startsWith("docs/")` on an unnormalised string, and — the part normalising alone
+  does not fix — the `.md` suffix and basename rules never looked at position at all. These
+  four were mechanical and now require review:
+
+  | manifest line | why it was "mechanical" |
+  | -- | -- |
+  | `~ modified docs/../src/auth.ts` | `startsWith("docs/")` on the raw string |
+  | `~ modified ../outside/README.md` | `endsWith(".md")`, position ignored |
+  | `~ modified docs/../../VERSION` | basename rule, position ignored |
+  | `~ modified docs/..\src\auth.ts` | `..\src` stayed one opaque segment |
+
+  Paths now resolve `.` and `..` with backslash treated as a separator, and anything escaping
+  the root is rejected before any rule looks at it. This cannot false-block: a legitimate
+  in-repo mechanical path is relative and does not escape its root, so it only converts a SKIP
+  into a review. An inner `..` that stays inside `docs/` is still mechanical.
+
+- Two safe-direction extraction fixes, which can only make MORE paths visible and so have no
+  false-block surface: `*` and `\u2022` are scanned as markers (`* modified src/auth.ts` was
+  not read as a declaration at all), and `(none)` is dropped only as a STANDALONE token
+  instead of deleting the entire line it appears on.
+
+- **⚠ NOT FIXED, by decision, and pinned by tests that assert the current behaviour:**
+  substring identity (`VERSION_check` -> `VERSION`, `README.md.ts` -> `README.md`);
+  extension-less names (`Jenkinsfile`, `CODEOWNERS`, `Procfile`, `BUILD`) invisible;
+  multi-name lines dropping names; and ABSOLUTE paths (`/etc/foo.md`, `C:/outside/README.md`)
+  still skipping, because no alternative in the extraction regex can begin with a separator so
+  they arrive already stripped to a relative-looking form.
+
+  Three designs were tried for the extraction half and each traded one blind-spot class for
+  another — the same thing XOS-415 did across five rounds:
+  1. `\b`-anchoring the keywords missed `VERSION-check`: `-` is not a word character.
+  2. Whole-token matching fixed substring identity and made a different set INVISIBLE — a
+     leading separator (`/src/auth.ts`) and every Markdown decoration (`**src/auth.ts**`,
+     `[a](src/auth.ts)`, `src/auth.ts:42`) stopped resolving, so a source file beside one
+     mechanical `README.md` SKIPPED review, while `**README.md**` and `docs\guide.md` began
+     FALSE-BLOCKING. Two tests written for it passed vacuously.
+  3. "A declaration resolving to no path BLOCKS" false-blocked ordinary Markdown bullets and
+     `---` separators, because `-` is both the removed-marker and the bullet character.
+
+  A fourth — restoring a leading separator during extraction — false-blocked `docs\guide.md`
+  (legitimately mechanical on main) and a URL in a comment, after I had claimed it "cannot
+  regress". **A gate that fails on correct input trains people to ignore it**, which is the
+  failure mode this plugin keeps paying for. So prose extraction is left exactly as it was,
+  and the fix XOS-442 actually asks for — a machine-readable block the author fills in, or
+  paths derived from the git diff — changes what every author writes and is Anand's call.
+
+- Honesty note on the code: the `startsWith("/")` arm of the escape check is correct but
+  currently UNREACHABLE from a prose manifest, for the extraction reason above. It is labelled
+  as such in the source rather than counted as a fix. Two further arms I had added (a Windows
+  drive-letter test and a `=== "docs"` special case) were removed once measurement showed they
+  could never fire — dead branches in a guard are exactly the false coverage this ticket is
+  about.
+
+- Regression guards in BOTH directions are explicit tests, because each failed design broke
+  one of them: a decorated non-mechanical path must still be seen (`**src/auth.ts**`,
+  `src/auth.ts:42`, `+src/auth.ts`), and ordinary bullets, `---`, parenthetical commentary,
+  `**README.md**`, `docs\guide.md`, a URL in a comment, `docs/guide(v2).md` and declared
+  `(none)` must all still skip.
+
+- design-review tests 57 -> 63. FLOOR 365 -> 371.
+- Note for whoever measures FLOOR next: reproducing the workflow's COUNTING logic is not
+  enough, you must reproduce its SETUP. It installs dependencies PER PACKAGE, and brain-kernel
+  declares its own `minimatch@^9`; a root-level `bun install` resolves a CommonJS minimatch
+  with no named export, so brain-kernel's 79 tests die on an import error rather than a test
+  failure and the total silently reads 294 instead of 371. I nearly committed that 294 as a
+  measured FLOOR, which would have recorded a 71-test coverage reduction as a decision.
+## [2.5.0] - 2026-12-12 - the gate's own allow-path had been closed since it shipped
+
+> Rebased onto main 2026-12-13: PR #60 shipped 2.4.0 while this PR was parked, so this
+> entry is 2.5.0. Nothing in it changed — only its version number and position.
+
+`ship-feature-gate`'s only permissive branch is `hasFreshActiveMarker() -> PASS, else BLOCK`.
+Measured on one machine 2026-12-12: of the 55 markers in `~/.ship-feature/active/`, **zero**
+were fresh, so that branch never opened and every shipping-class command was blocked --
+including inside the live `/ship-feature` run the marker exists to permit.
+
+Three facts composed to produce it:
+
+- `writeActiveMarker()` emitted `{ticket, session, branch, started, worktree}` and no
+  heartbeat field. 0 of 55 markers on disk carried one, in any of the five spellings the
+  consumers look for.
+- `heartbeatTicket()` refreshed the Linear comment and never touched the local marker, so
+  the one action that fires at every stage transition could not move the local liveness
+  stamp. The marker was write-once-at-claim.
+- Both consumers resolved freshness from `started` FIRST and returned, which made the
+  heartbeat branch unreachable for any marker carrying a `started` -- that is, all of them.
+
+So `started`, a BIRTH timestamp, was doing a LIVENESS job: a run counted as live for
+`ACTIVE_TTL_MS` after being claimed rather than after its last sign of life.
+
+Both consumer READMEs already documented the intended contract --
+`cost-routing-gate/README.md`: *"acts only when `~/.ship-feature/active/*.json` contains a
+fresh marker (`heartbeat` less than 30 minutes old)"*. The docs were right; only the code
+disagreed. This change makes the code match what was already written down.
+
+### Changed
+
+- `sdlc-work-claim`: `claim` stamps `heartbeat` (== `started` at claim time), and
+  `heartbeat` now refreshes it on disk while preserving `started`, so claim age stays
+  observable separately from liveness. The refresh runs ONLY after the Linear comment
+  update succeeds -- the WARN early-returns above it mean this session does not hold the
+  ticket, and refreshing there would keep a lost claim looking live to every gate on the
+  machine. A missing marker is recreated rather than skipped, because Linear has just
+  confirmed the claim is held and the marker's only job is to tell local gates so. Disk
+  failures are swallowed; Linear remains the source of truth for the claim itself.
+- `cost-routing-gate` + `ship-feature-gate`: freshness resolves heartbeat -> `started` ->
+  file mtime. **Backward compatible by construction** -- a marker with no heartbeat field
+  (every marker written before this change) still resolves through `started` exactly as
+  before, pinned by test.
+
+### Why the existing tests could not see this
+
+`cost-routing-gate/tests.ts` was already writing markers with a `heartbeat` field and
+passing 20/20. Every one of those markers carried EITHER `heartbeat` OR `started`, never
+both -- measured: 5 with heartbeat, **0 with both**. The ordering bug only manifests when
+both are present, so the suite was structurally incapable of seeing it, while production --
+where `writeActiveMarker` always emits `started` -- took the other branch every single time.
+
+A green suite exercising a branch production never reaches is the XOS-315 defect class: a
+check whose failure mode is indistinguishable from success. And `heartbeatTicket` had no
+test of any kind, which is how the marker never learned about heartbeats at all.
+
+The new tests pin the order itself, with both fields present, in both directions.
+
+### Verified
+
+51 -> 60 tests across the three suites (`sdlc-work-claim` 12, `cost-routing-gate` 22,
+`ship-feature-gate` 26), all green. FLOOR -> 382 after the 2026-12-13 rebase. `gate-wire-coverage` exits 0.
+End-to-end, both directions observed rather than asserted:
+
+```
+git push origin main, stale marker (today's real state)  ->  BLOCK
+                                                             "shipping op outside a /ship-feature run"
+git push origin main, + heartbeat 2 min ago              ->  PASS
+                                                             "allowed by fresh /ship-feature active marker"
+```
+
+Field evidence that this was already costing something: a marker still on disk carries a
+hand-written note recording that a human renewed it by hand after the 4h TTL expired, to
+clear "ship-feature-gate false-positive" commits -- a month before XOS-364 was filed.
+
+### Also in 2.4.0 — three gates emitted a correct deny and then threw it away (XOS-478 contract)
+
+Found while answering XOS-135's question about where an enforcement gate would live. Auditing
+every handler in this plugin for the exit-code contract XOS-478 established:
+
+```
+gate                        emits deny JSON   hook-mode BLOCK exit
+cost-routing-gate                 yes          exit 1   *** does not block
+design-review-gate                yes          exit 1   *** does not block
+ship-feature-gate                 yes          exit 1   *** does not block
+sdlc-worktree-isolation           yes          exit 0 in hook mode   OK
+sdlc-work-claim                   no           exit 1   (dual-mode, see below)
+ship-feature-publish-gate         no           exit 1   correct -- direct-CLI only
+```
+
+`exit 1` is a NON-BLOCKING PreToolUse error: the host discards the stdout deny JSON and runs
+the tool anyway. Only `sdlc-worktree-isolation` -- the one gate actually wired -- carried the
+fix, with the comment explaining it. The other three emitted a correct
+`permissionDecision: "deny"` and then discarded it with
+`process.exit(output.verdict === "BLOCK" ? 1 : 0)`.
+
+Fixed in `cost-routing-gate`, `design-review-gate` and `ship-feature-gate`, mirroring the
+sibling's `process.exit(mode === "hook" ? 0 : 1)` so a direct CLI caller still gets 1.
+
+**All three are deliberately unwired today** (`hooks/wire-coverage.json`, pending XOS-477 and
+XOS-376/364), so this change has NO behavioural effect right now. That is the reason to do it
+now rather than later: whoever wires them would otherwise get a gate that reports BLOCK and
+refuses nothing.
+
+Two entries above are deliberately NOT changed, and the distinction matters:
+
+- `ship-feature-publish-gate` documents only direct input. It is a CLI primitive, not a hook,
+  so `exit 1` on BLOCK is the correct contract. An earlier pass of this audit flagged it;
+  that was wrong and is corrected here rather than silently dropped.
+- `sdlc-work-claim` documents a PreToolUse hook mode but has no `mode` plumbing to branch on,
+  so the fix is larger than one line. Left alone: it is the Stage-0 primitive every run calls
+  directly, and changing its exit semantics inside this change would risk the claim mechanism
+  for a gate nobody has wired. Noted on XOS-478.
+
+### Why 51 passing tests could not see the exit contract either
+
+Every suite called `processInput()` and asserted the returned verdict, and the verdict was
+always correct. The defect was one line further on, in how the process TERMINATED -- which a
+unit test of a pure function cannot observe. The new tests SPAWN the real handler and assert
+both halves of the contract together, because `exit 0` on its own would be a silent allow,
+strictly worse than the bug:
+
+```
+hook mode, BLOCK   -> stdout contains "permissionDecision":"deny"  AND exit 0
+direct mode, BLOCK -> exit 1
+```
+
+Verified by mutation rather than assertion: with the fix reverted the new test FAILS
+(27 pass / 1 fail), and with it restored the suite is 28/0. A test never observed to fail is
+not known to work.
+
+Counts: 374 -> 378 tests, FLOOR raised to 378, 0 dark suites, workflow YAML re-parsed,
+`gate-wire-coverage` exits 0.
+
+
+Does NOT fix XOS-364's other axis: the classifier still has no repo scoping, so a
+`git push origin main` in a personal-data workspace is still classified as shipping. That
+needs the separate scoping decision. (XOS-364, XOS-461)
 ## [2.4.0] - 2026-12-12 - the worktree gate asks git instead of being told
 
 `sdlc-worktree-isolation` is the filesystem half of the SDLC WORK-CLAIM INVARIANT: it

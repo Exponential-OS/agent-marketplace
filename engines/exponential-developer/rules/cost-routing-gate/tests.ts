@@ -393,3 +393,96 @@ test("XOS-418: the fix is not cargo-culted into --skip-git-repo-check", () => {
   }
   expect(offenders).toEqual([]);
 });
+
+
+// XOS-364. Every marker in this suite carried EITHER `heartbeat` OR `started`, never both
+// -- measured: 5 markers with heartbeat, 0 with both. The ordering bug only manifests when
+// both are present, so a 20-test green suite was structurally incapable of seeing it while
+// production (where `writeActiveMarker` always emits `started`) took the other branch every
+// single time. These two tests exist to make the order itself falsifiable.
+test("XOS-364: a fresh heartbeat wins over an old started (the case no marker here had)", () => {
+  const fx = fixture();
+  writeMarker(fx, "both-live", {
+    ticket: "XOS-364",
+    session: "session-live",
+    started: isoMinutesAgo(33000),
+    heartbeat: isoMinutesAgo(2),
+    worktree: fx.root,
+  });
+
+  const result = processInput(editPayload(join(fx.root, "src", "app.ts"), fx.root), opts(fx));
+
+  // Live run -> the gate engages. Under the old started-first order this marker read as
+  // 33000 minutes stale and the gate went quiet.
+  expect(result.verdict).toBe("BLOCK");
+  expect(result.reason).toContain("source write");
+});
+
+test("XOS-364: a stale heartbeat loses to a fresh started — liveness, not claim age", () => {
+  const fx = fixture();
+  writeMarker(fx, "both-dead", {
+    ticket: "XOS-364",
+    session: "session-dead",
+    started: isoMinutesAgo(2),
+    heartbeat: isoMinutesAgo(400),
+    worktree: fx.root,
+  });
+
+  const result = processInput(editPayload(join(fx.root, "src", "app.ts"), fx.root), opts(fx));
+
+  expect(result.verdict).toBe("PASS");
+  expect(result.reason).toContain("no fresh");
+});
+
+const HANDLER = Bun.fileURLToPath(new URL("./handler.ts", import.meta.url));
+const BLOCK_HOME = realpathSync(mkdtempSync(join(tmpdir(), "crg-exit-contract-")));
+const CRG_ACTIVE = join(BLOCK_HOME, ".ship-feature", "active");
+mkdirSync(CRG_ACTIVE, { recursive: true });
+const CRG_REPO = realpathSync(mkdtempSync(join(tmpdir(), "crg-exit-repo-")));
+mkdirSync(join(CRG_REPO, "src"), { recursive: true });
+writeFileSync(
+  join(CRG_ACTIVE, "live.json"),
+  JSON.stringify({
+    ticket: "XOS-478",
+    session: "exit-contract",
+    heartbeat: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+    worktree: CRG_REPO,
+  })
+);
+const BLOCK_PAYLOAD = {
+  tool_name: "Write",
+  tool_input: { file_path: join(CRG_REPO, "src", "app.ts") },
+  cwd: CRG_REPO,
+};
+
+
+// XOS-478 exit contract, pinned by SPAWNING the real handler. Asserting the contract from
+// inside the test process is what let this sit broken in three gates at once: every suite
+// called processInput() and checked the returned verdict, and the verdict was always
+// correct. The defect was one line further on, in how the process TERMINATED -- `exit 1` is
+// a non-blocking PreToolUse error, so the host discards the deny JSON and runs the tool.
+// A unit test of the pure function cannot see that. Only the process can.
+test("XOS-478: hook mode exits 0 on BLOCK and still emits the deny JSON", () => {
+  const result = Bun.spawnSync([process.execPath, "run", HANDLER], {
+    stdin: new TextEncoder().encode(JSON.stringify(BLOCK_PAYLOAD)),
+    env: { ...process.env, HOME: BLOCK_HOME },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const out = new TextDecoder().decode(result.stdout);
+
+  // exit 0 ALONE would be a silent allow, which is strictly worse than the bug. Both halves
+  // of the contract have to hold together: the deny must be in stdout AND the code must be 0.
+  expect(out).toContain('"permissionDecision":"deny"');
+  expect(out).toContain('"verdict":"BLOCK"');
+  expect(result.exitCode).toBe(0);
+});
+
+test("XOS-478: direct CLI mode still exits 1 on BLOCK, for scripts and tests", () => {
+  const result = Bun.spawnSync([process.execPath, "run", HANDLER, JSON.stringify(BLOCK_PAYLOAD)], {
+    env: { ...process.env, HOME: BLOCK_HOME },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(result.exitCode).toBe(1);
+});

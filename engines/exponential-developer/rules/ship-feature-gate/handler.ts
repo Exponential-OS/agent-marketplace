@@ -30,10 +30,12 @@ export const JUDGE_RECEIPT_BLOCK_PATTERN = new RegExp(
   `(?:^|\\r?\\n)<!-- ${JUDGE_RECEIPT_MARKER} -->\\r?\\n` +
     `## 🧪 Cross-family judge receipt\\r?\\n` +
     `- verdict: (GREEN|RED)\\r?\\n` +
-    `- families: .+\\r?\\n` +
+    `- families: ([A-Za-z0-9._/-]+(?:, *[A-Za-z0-9._/-]+)*)\\r?\\n` +
+    `- cross_family: (.+)\\r?\\n` +
     `- flags: \\d+ — .+\\r?\\n` +
     `- escalated: (yes|no)\\r?\\n` +
-    `- ts: (\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2}))(?:\\r?\\n|$)`,
+    `- ts: (\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2}))` +
+    `(?:\\r?\\n- artifact:([^\\r\\n]*))?(?=\\r?\\n|$)`,
   "m"
 );
 
@@ -402,7 +404,20 @@ function activeMarkerDir(options: ProcessOptions): string {
   return options.activeDir ?? join(options.homeDir ?? homedir(), ".ship-feature", "active");
 }
 
-function markerStartedMs(path: string): number | null {
+const HEARTBEAT_FIELDS = ["heartbeat", "heartbeat_at", "heartbeatAt", "last_heartbeat", "lastHeartbeat"] as const;
+
+/**
+ * The marker's LIVENESS timestamp -- heartbeat if present, else `started`, else file mtime.
+ *
+ * XOS-364: this read `started` only, so a run went stale ACTIVE_TTL_MS after being CLAIMED
+ * rather than after its last sign of life. Since `hasFreshActiveMarker()` gates the gate's
+ * only allow-path (`fresh -> PASS, else BLOCK`), that silently blocked shipping-class
+ * commands inside live runs: measured 2026-12-12, 0 of 55 markers on one machine were fresh
+ * and a human had been hand-authoring marker JSON to get past it.
+ *
+ * Markers predating the change carry no heartbeat and resolve through `started`, unchanged.
+ */
+function markerFreshnessMs(path: string): number | null {
   let statTime: number | null = null;
   try {
     statTime = statSync(path).mtimeMs;
@@ -410,7 +425,14 @@ function markerStartedMs(path: string): number | null {
     return null;
   }
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as { started?: unknown };
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    for (const field of HEARTBEAT_FIELDS) {
+      const raw = parsed[field];
+      if (typeof raw === "string") {
+        const ms = Date.parse(raw);
+        if (Number.isFinite(ms)) return ms;
+      }
+    }
     if (typeof parsed.started === "string") {
       const startedMs = Date.parse(parsed.started);
       if (Number.isFinite(startedMs)) return startedMs;
@@ -427,9 +449,9 @@ export function hasFreshActiveMarker(options: ProcessOptions = {}): boolean {
   const nowMs = (options.now ?? new Date()).getTime();
   for (const entry of readdirSync(dir)) {
     if (!entry.endsWith(".json")) continue;
-    const startedMs = markerStartedMs(join(dir, entry));
-    if (startedMs === null) continue;
-    if (nowMs - startedMs < ACTIVE_TTL_MS) return true;
+    const freshnessMs = markerFreshnessMs(join(dir, entry));
+    if (freshnessMs === null) continue;
+    if (nowMs - freshnessMs < ACTIVE_TTL_MS) return true;
   }
   return false;
 }
@@ -471,11 +493,110 @@ function defaultFetchPrBody(args: FetchPrBodyArgs): string | null {
 export interface JudgeReceipt {
   verdict: "GREEN" | "RED";
   ts: string;
+  degraded: boolean | null;
+  artifactSha256: string | null;
+  conflict?: { sawRed: boolean; sawDegraded: boolean };
+  staleMalformed?: number;
+}
+
+export interface MalformedJudgeReceipt {
+  malformed: { field: string; line: number; message: string };
+  verdict?: never;
+  ts?: never;
+  degraded?: never;
+  artifactSha256?: never;
+  conflict?: never;
+}
+
+// Only for clock skew between the judge host and gate host.
+export const JUDGE_RECEIPT_FUTURE_SKEW_MS = 5 * 60 * 1000;
+
+function outsideFences(body: string): string {
+  // Only fenced blocks are excluded; comments and inline code remain literal.
+  let fence: string | null = null;
+  return body.split("\n").map(line => {
+    let start = 0;
+    while (start < 4 && line[start] === " ") start++;
+    const char = line[start];
+    if (start <= 3 && (char === "`" || char === "~")) {
+      let end = start;
+      while (line[end] === char) end++;
+      const run = end - start;
+      const tail = line.slice(end);
+      if (fence) {
+        if (char === fence[0] && run >= fence.length && /^[ \t]*$/.test(tail)) fence = null;
+        return "";
+      }
+      if (run >= 3 && (char !== "`" || !tail.includes("`"))) {
+        fence = line.slice(start, end);
+        return "";
+      }
+    }
+    return fence ? "" : line;
+  }).join("\n");
+}
+
+function isDegraded(health: string): boolean {
+  // Losing a DEGRADED receipt is dangerous: this signal triggers human-merge.
+  const normalized = health.replaceAll("⚠\uFE0F", "⚠").replaceAll(" lanes down (", " lane down (");
+  const prefix = "⚠ DEGRADED — ";
+  if (!normalized.startsWith(prefix)) return false;
+  const divider = normalized.indexOf(" lane down (", prefix.length);
+  if (divider <= prefix.length) return false;
+  const reasonStart = divider + " lane down (".length;
+  let depth = 1;
+  let close = reasonStart;
+  for (; close < normalized.length; close++) {
+    if (normalized[close] === "(") depth++;
+    else if (normalized[close] === ")" && --depth === 0) break;
+  }
+  if (depth !== 0 || close <= reasonStart) return false;
+  const suffix = normalized.slice(close + 1);
+  return suffix === "" || (suffix.startsWith("; ") && suffix.length > 2);
+}
+
+function timestampKey(ts: string, now: Date): { seconds: number; fraction: string } | null {
+  const parts = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/.exec(ts);
+  if (!parts) return null;
+  const [, calendar, fraction = "", zone] = parts;
+  const local = Date.parse(calendar + "Z");
+  // Round-trip wall-clock components BEFORE applying the timezone offset. Date.parse
+  // otherwise silently normalizes impossible dates (e.g. February 30 or hour 24).
+  if (!Number.isFinite(local) || new Date(local).toISOString().slice(0, 19) !== calendar) return null;
+  const hours = zone === "Z" ? 0 : Number(zone.slice(1, 3));
+  const minutes = zone === "Z" ? 0 : Number(zone.slice(4, 6));
+  if (hours > 23 || minutes > 59) return null;
+  const offset = (hours * 60 + minutes) * 60 * (zone[0] === "-" ? -1 : 1);
+  const seconds = local / 1000 - offset;
+  const limit = now.getTime() + JUDGE_RECEIPT_FUTURE_SKEW_MS;
+  const limitSeconds = Math.floor(limit / 1000);
+  const limitFraction = String(limit % 1000).padStart(3, "0");
+  const width = Math.max(fraction.length, 3);
+  if (seconds > limitSeconds || (seconds === limitSeconds && fraction.padEnd(width, "0") > limitFraction.padEnd(width, "0"))) return null;
+  return { seconds, fraction };
+}
+
+type ReceiptOrderKey = NonNullable<ReturnType<typeof timestampKey>> & { block: number };
+
+// Positive means a outranks b. Selection and malformed staleness MUST use this
+// same ordering function: these comparisons must never diverge again.
+function compareReceiptOrder(a: ReceiptOrderKey, b: ReceiptOrderKey, now: Date): number {
+  const nowSeconds = Math.floor(now.getTime() / 1000);
+  const nowFraction = String(now.getTime() % 1000).padStart(3, "0");
+  const future = (k: ReceiptOrderKey) => k.seconds > nowSeconds ||
+    (k.seconds === nowSeconds && k.fraction.padEnd(Math.max(3, k.fraction.length), "0") > nowFraction.padEnd(Math.max(3, k.fraction.length), "0"));
+  if (future(a) !== future(b)) return future(a) ? -1 : 1;
+  if (a.seconds !== b.seconds) return a.seconds - b.seconds;
+  const width = Math.max(a.fraction.length, b.fraction.length);
+  const af = a.fraction.padEnd(width, "0"), bf = b.fraction.padEnd(width, "0");
+  return af === bf ? a.block - b.block : af > bf ? 1 : -1;
 }
 
 /**
  * XOS-453. Returns the AUTHORITATIVE judge receipt in a PR body, or null if the body
- * carries no well-formed receipt block.
+ * carries no live marker. Marked but unreadable blocks return a malformed diagnostic,
+ * unless strictly lower in authority (and not equal-timestamp) than the best valid
+ * receipt; stale malformed blocks are counted.
  *
  * What this replaced: `body.includes(MARKER) && JUDGE_VERDICT_LINE_PATTERN.test(body)`.
  * Both halves were unanchored, so the marker and the verdict line did not have to be in
@@ -485,31 +606,151 @@ export interface JudgeReceipt {
  * above and was called only by tests. The handler had its own third copy of the loose
  * check inlined, which is the one that actually ran.
  *
- * Authoritative = newest `ts`, not first or last text match. Stage 5.7 is a rerun stage,
+ * Authoritative = non-future before future, then newest `ts` within each group. Stage 5.7 is a rerun stage,
  * so a PR legitimately accumulates receipts; under first-match a stale GREEN satisfied the
  * gate for a run that ended RED. Ties break to the later block.
  */
-export function readJudgeReceipt(body: string): JudgeReceipt | null {
-  // Fresh global clone per call: matchAll requires /g, and a module-level global regex
-  // would carry lastIndex across calls.
-  const all = new RegExp(JUDGE_RECEIPT_BLOCK_PATTERN.source, "gm");
+export function readJudgeReceipt(body: string, now = new Date()): JudgeReceipt | MalformedJudgeReceipt | null {
+  // Normalize ONCE so Markdown visibility and receipt matching share line boundaries.
+  const visible = outsideFences(body.replace(/\r\n?/g, "\n"));
+  const lines = visible.split("\n").map(line => line.trimEnd());
   let best: JudgeReceipt | null = null;
-  let bestMs = Number.NEGATIVE_INFINITY;
-  for (const match of body.matchAll(all)) {
-    const verdict = match[1] as "GREEN" | "RED";
-    const ts = match[3];
-    const ms = Date.parse(ts);
-    if (Number.isNaN(ms)) continue;
-    if (ms >= bestMs) {
-      bestMs = ms;
-      best = { verdict, ts };
+  let bestKey: ReceiptOrderKey | null = null;
+  const malformedBlocks: { receipt: MalformedJudgeReceipt; key: ReceiptOrderKey | null }[] = [];
+  let sawRed = false;
+  let sawDegraded = false;
+  const marker = `<!-- ${JUDGE_RECEIPT_MARKER} -->`;
+  const fields = ["marker", "heading", "verdict", "families", "cross_family", "flags", "escalated", "ts"];
+  const shapes = [
+    /^<!-- ship-feature-judge-receipt:v1 -->$/,
+    /^## 🧪 Cross-family judge receipt$/,
+    /^- verdict: (GREEN|RED)$/,
+    /^- families: [A-Za-z0-9._/-]+(?:, *[A-Za-z0-9._/-]+)*$/,
+    /^- cross_family: .+$/,
+    /^- flags: \d+ — .+$/,
+    /^- escalated: (yes|no)$/,
+    /^- ts: .+$/,
+  ];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].includes(marker)) continue;
+    // A line that merely MENTIONS the marker — in prose, in inline code, in a blockquote, or
+    // with any other text on it — is not a receipt attempt. Treating every such line as one
+    // made any PR that documents the token block ITSELF, including this change's own PR body:
+    // the mention produced a malformed block with no `- ts:` in its window, which is
+    // unorderable, which fails closed, which hard-blocked the valid receipt below it.
+    //
+    // An attempt is the marker alone on its line (lines are already trimEnd'd, so trailing
+    // whitespace is tolerated; leading whitespace is NOT, because an indented marker is a code
+    // block or quote) followed by the receipt heading or a verdict line inside the block
+    // window. Anything else is ignored outright: no malformed diagnostic, no staleMalformed
+    // count. The round-2 protection is unaffected — a genuine attempt that fails to parse and
+    // is newer-or-equal or unorderable still fails closed.
+    // The discriminator is whether a receipt ATTEMPT follows, bounded at the next marker so
+    // the check cannot borrow the next receipt's lines — the same boundary `malformed()` uses
+    // for timestamps. A mention followed by a blank line and then a real receipt must not
+    // read as an attempt just because that real receipt has a verdict line.
+    //
+    // Deliberately NOT keyed on the marker being alone on its line: a mangled marker line
+    // like "extra <!-- ... -->" followed by a real heading IS an attempt, and skipping it
+    // would let a broken RED vanish behind an older GREEN — the round-2 defect.
+    const bound = Math.min(i + 9, lines.length);
+    const following: string[] = [];
+    for (let j = i + 1; j < bound; j++) {
+      if (lines[j].includes(marker)) break;
+      following.push(lines[j]);
+    }
+    // Allow up to three leading spaces, the same allowance the fence rule uses and what
+    // Markdown itself permits before a construct stops being that construct. Without it an
+    // indented genuine receipt (pasted under a list item, say) is SILENTLY skipped rather
+    // than diagnosed, which is the vanishing-RED failure in a narrower disguise.
+    // Only the first two positions, not "any of the next 8 lines": a receipt is marker,
+    // heading, verdict in that order, so an attempt shows the heading at [0] (or, with the
+    // heading mangled, a verdict at [0] or [1]). Scanning all eight let an ordinary prose
+    // bullet reading "- verdict: ..." several lines below a mention count as an attempt.
+    const undent = (line: string): string => line.replace(/^ {1,3}/, "");
+    const looksLikeAttempt =
+      shapes[1].test(undent(following[0] ?? "")) ||
+      undent(following[0] ?? "").startsWith("- verdict: ") ||
+      undent(following[1] ?? "").startsWith("- verdict: ");
+    if (!looksLikeAttempt) continue;
+    const malformed = (field: string, offset: number, detail: string): void => {
+      // Read ts independently of schema validity (including legacy six-line blocks).
+      // Never borrow a timestamp from the next receipt or beyond this receipt's span.
+      const timestamps: string[] = [];
+      for (let j = i + 1; j < Math.min(i + 9, lines.length); j++) {
+        if (lines[j].includes(marker)) break;
+        // Must undent exactly as attempt detection does. Applying the allowance in one place
+        // and not the other made an indented receipt DETECTED but unorderable, so an older
+        // indented receipt blocked instead of being stale — a false positive created by
+        // half-applying the fix.
+        const line = lines[j].replace(/^ {1,3}/, "");
+        if (line.startsWith("- ts: ")) timestamps.push(line.slice(6));
+      }
+      const tsKey = timestamps.length === 1 ? timestampKey(timestamps[0], now) : null;
+      malformedBlocks.push({
+        receipt: { malformed: { field, line: i + offset + 1, message: `${field} at line ${i + offset + 1}: ${detail}` } },
+        key: tsKey ? { ...tsKey, block: i } : null,
+      });
+    };
+    const block = lines.slice(i, i + 9).join("\n");
+    const match = JUDGE_RECEIPT_BLOCK_PATTERN.exec(block);
+    if (!match || match.index !== 0) {
+      const bad = shapes.findIndex((shape, offset) => !shape.test(lines[i + offset] ?? ""));
+      malformed(fields[bad < 0 ? 7 : bad], bad < 0 ? 7 : bad, "invalid or missing receipt line");
+      continue;
+    }
+    const [, verdict, families, health, , ts, artifact] = match;
+    const intact = /^intact \((\d+) distinct(?: families)?\)$/.exec(health);
+    let degraded: boolean | null;
+    if (intact) {
+      const count = new Set(families.split(",").map(f => f.trim().toLowerCase())).size;
+      if (Number(intact[1]) < 2 || Number(intact[1]) !== count) {
+        malformed("cross_family", 4, `intact requires at least two distinct families and a count equal to ${count}; a one-family review is by definition degraded`);
+        continue;
+      }
+      degraded = false;
+    } else if (isDegraded(health)) degraded = true;
+    else if (/^unknown \(judge <\s?4\.35\.0(?: — upgrade to surface degradation)?\)$/.test(health)) degraded = null;
+    else {
+      malformed("cross_family", 4, "unrecognized health syntax");
+      continue;
+    }
+    if (artifact !== undefined && !/^ sha256:[a-fA-F0-9]{64}$/.test(artifact)) {
+      malformed("artifact", 8, "expected sha256 plus 64 hex digits");
+      continue;
+    }
+    const key = timestampKey(ts, now);
+    if (!key) {
+      malformed("ts", 7, "invalid calendar/offset or more than 5 minutes ahead of gate clock");
+      continue;
+    }
+    sawRed ||= verdict === "RED";
+    sawDegraded ||= degraded === true;
+    const orderKey = { ...key, block: i };
+    if (!bestKey || compareReceiptOrder(orderKey, bestKey, now) > 0) {
+      bestKey = orderKey;
+      best = { verdict: verdict as "GREEN" | "RED", ts, degraded, artifactSha256: artifact?.slice(8) ?? null };
     }
   }
+  for (const { receipt, key } of malformedBlocks) {
+    // An unorderable block is potentially authoritative: the alternative is
+    // discarding evidence we failed to read. Equal timestamps also fail closed.
+    if (!key || !bestKey) return receipt;
+    // Equal timestamps remain fail-closed regardless of document order (round 3).
+    // Comparing with the same block index conservatively removes only that tie-break.
+    if (compareReceiptOrder(key, bestKey, now) >= 0 ||
+        compareReceiptOrder({ ...key, block: bestKey.block }, bestKey, now) === 0)
+      return receipt;
+  }
+  if (best && malformedBlocks.length) best.staleMalformed = malformedBlocks.length;
+  if (best && (sawRed || sawDegraded))
+    best.conflict = { sawRed, sawDegraded };
   return best;
 }
 
 export function hasJudgeReceipt(body: string): boolean {
-  return readJudgeReceipt(body) !== null;
+  const receipt = readJudgeReceipt(body);
+  return receipt !== null && !("malformed" in receipt);
 }
 
 function mergeReceiptWarning(match: ShippingMatch, options: ProcessOptions, err?: unknown): HandlerOutput {
@@ -540,7 +781,7 @@ function processMergeReceiptGate(match: ShippingMatch, options: ProcessOptions):
   const markerPresent = body.includes(JUDGE_RECEIPT_MARKER);
   const receipt = readJudgeReceipt(body);
 
-  if (receipt) {
+  if (receipt && !("malformed" in receipt)) {
     // RED passes deliberately. The merge-gating doctrine auto-applies the `human-merge`
     // label on judge RED, so RED is routed to a human rather than hard-blocked here — and
     // that human merges with the same `gh pr merge` this gate intercepts, so blocking RED
@@ -551,7 +792,9 @@ function processMergeReceiptGate(match: ShippingMatch, options: ProcessOptions):
       receipt.verdict === "RED"
         ? " (verdict RED — doctrine routes RED to human-merge; this gate records it but does not enforce that routing)"
         : " (verdict GREEN)";
-    const output = pass(match.target, "gh pr merge allowed by cross-family judge receipt" + suffix);
+    const conflict = receipt.conflict ? `; CONFLICT: receipt history includes RED=${receipt.conflict.sawRed}, degraded=${receipt.conflict.sawDegraded}; non-future-first selection unchanged` : "";
+    const stale = receipt.staleMalformed ? `; ${receipt.staleMalformed} stale malformed receipt(s) ignored` : "";
+    const output = pass(match.target, "gh pr merge allowed by cross-family judge receipt" + suffix + conflict + stale);
     log(output, options, {
       shipping_reason: match.reason,
       merge_receipt_gate: true,
@@ -559,6 +802,10 @@ function processMergeReceiptGate(match: ShippingMatch, options: ProcessOptions):
       receipt_verdict: true,
       receipt_verdict_value: receipt.verdict,
       receipt_ts: receipt.ts,
+      receipt_conflict: receipt.conflict,
+      receipt_stale_malformed: receipt.staleMalformed,
+      receipt_degraded: receipt.degraded,
+      receipt_artifact_sha256: receipt.artifactSha256,
       pr_arg: match.prArg ?? null,
       repo: match.repo ?? null,
     });
@@ -566,14 +813,15 @@ function processMergeReceiptGate(match: ShippingMatch, options: ProcessOptions):
   }
 
   // A present-but-malformed receipt has a different remedy than a missing one, so it gets
-  // its own HOW: the author ran something, and the block is what is wrong.
+  // its own HOW: repair the block; its presence does not establish execution.
   const message = markerPresent
-    ? "WHAT: merge blocked — the PR body carries the `ship-feature-judge-receipt:v1` marker but no well-formed receipt block, so it does not prove a judge ran. HOW: the block must be the marker, then `## 🧪 Cross-family judge receipt`, then `- verdict:`/`- families:`/`- flags:`/`- escalated:`/`- ts:` on consecutive lines in that order. Re-run /ship-feature Stage 6 (judge-panel) and paste its block verbatim rather than editing one by hand."
+    ? "WHAT: merge blocked — the PR body carries the `ship-feature-judge-receipt:v1` marker but no well-formed receipt block. A well-formed block is not proof a judge ran either — it is self-attested and unbound (XOS-474); this gate only checks that the block is well-formed, internally consistent, and stamped with a valid calendar time no more than 5 minutes ahead of the gate clock — there is no age floor, so an old timestamp passes. HOW: the block must be the marker, then `## 🧪 Cross-family judge receipt`, then `- verdict:`/`- families:`/`- cross_family:`/`- flags:`/`- escalated:`/`- ts:` on consecutive lines in that order. The cross_family line is required; its shape and intact count must agree with families. Timestamps must be valid and within 5 minutes future skew; optional artifact must be sha256 plus 64 hex digits. Receipts inside code fences are excluded on a best-effort basis — reliable for an ordinary fenced quote, defeatable by an unbalanced fence delimiter elsewhere in the body (XOS-474 binding is the real protection). Re-run /ship-feature Stage 6 (judge-panel) and paste its block verbatim rather than editing one by hand."
     : MERGE_RECEIPT_BLOCK_MESSAGE;
-  const output = blockMerge(match.target, "gh pr merge blocked by missing cross-family judge receipt", message);
+  const output = blockMerge(match.target, "gh pr merge blocked by missing cross-family judge receipt", message + (receipt && "malformed" in receipt ? ` Parse failure: ${receipt.malformed.message}.` : ""));
   log(output, options, {
     shipping_reason: match.reason,
     merge_receipt_gate: true,
+    receipt_error: receipt && "malformed" in receipt ? receipt.malformed : undefined,
     receipt_marker: markerPresent,
     receipt_verdict: false,
     receipt_block_malformed: markerPresent,
@@ -683,7 +931,18 @@ export async function runCli(): Promise<void> {
 
   const output = processInput(input);
   emit(output, mode);
-  process.exit(output.verdict === "BLOCK" ? 1 : 0);
+  // XOS-478 contract, mirrored from sdlc-worktree-isolation (the one wired gate that has
+  // it). `exit 1` is a NON-BLOCKING PreToolUse error: the host discards the stdout deny
+  // JSON and runs the tool anyway. emit() has already written that JSON, so hook mode must
+  // exit 0 for the deny to be honoured. A direct CLI caller still gets 1, which is what
+  // scripts and tests expect.
+  //
+  // This gate is deliberately unwired today (hooks/wire-coverage.json), so the change has
+  // no behavioural effect right now. That is exactly why it is worth fixing now rather than
+  // later: whoever wires it would otherwise get a gate that reports BLOCK and refuses
+  // nothing, which is the failure mode that hid this for three gates at once.
+  if (output.verdict !== "BLOCK") process.exit(0);
+  process.exit(mode === "hook" ? 0 : 1);
 }
 
 if (import.meta.main) {
