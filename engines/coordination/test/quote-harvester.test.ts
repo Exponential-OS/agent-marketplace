@@ -23,9 +23,11 @@ import { mkdtempSync, writeFileSync, readFileSync, mkdirSync } from "node:fs";
 
 import {
   applyHoldSafetyNet,
+  buildClaudeExtractionArgv,
   buildExistingQuoteSet,
   harvestQuotes,
   insertUnderSection,
+  tryLlmCall,
   validateTranscriptPath,
   type ExtractedQuote,
   type Section,
@@ -720,5 +722,50 @@ describe("harvestQuotes — mixed session", () => {
     // Borrowed → §3
     const borrowedIdx = written.indexOf("fools learn from their own mistakes");
     expect(borrowedIdx).toBeGreaterThan(s3Idx);
+  });
+});
+
+// ── 13. LLM isolation — prevent MCP / hook fork-bombs ─────────────────────────
+
+describe("buildClaudeExtractionArgv & tryLlmCall — isolation", () => {
+  test("claude fallback disables MCP servers, hooks, tools, and session persistence", () => {
+    const argv = buildClaudeExtractionArgv();
+    expect(argv[0]).toBe("claude");
+    expect(argv).toContain("-p");
+    expect(argv).toContain("--strict-mcp-config");
+    expect(argv).not.toContain("--mcp-config");
+    expect(argv).toContain("--no-session-persistence");
+    expect(argv).toContain("--disable-slash-commands");
+
+    const settingsIdx = argv.indexOf("--setting-sources");
+    expect(settingsIdx).toBeGreaterThan(-1);
+    expect(argv[settingsIdx + 1]).toBe("");
+
+    const toolsIdx = argv.indexOf("--tools");
+    expect(toolsIdx).toBeGreaterThan(-1);
+    expect(argv[toolsIdx + 1]).toBe("");
+
+    const modelIdx = argv.indexOf("--model");
+    expect(modelIdx).toBeGreaterThan(-1);
+    expect(argv[modelIdx + 1]).toBe("haiku");
+  });
+
+  test("tryLlmCall pipes stdin text and returns stdout on exit 0", async () => {
+    const out = await tryLlmCall(["cat"], '[{"text":"ok"}]', 5_000);
+    expect(out).toBe('[{"text":"ok"}]');
+  });
+
+  test("tryLlmCall returns null on non-zero exit even when stdout is non-empty", async () => {
+    const out = await tryLlmCall(
+      ["sh", "-c", "echo 'error message on stdout'; exit 1"],
+      undefined,
+      5_000,
+    );
+    expect(out).toBeNull();
+  });
+
+  test("tryLlmCall returns null and terminates child on timeout", async () => {
+    const out = await tryLlmCall(["sleep", "10"], undefined, 150);
+    expect(out).toBeNull();
   });
 });

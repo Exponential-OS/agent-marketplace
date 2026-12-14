@@ -639,9 +639,38 @@ If no quotable statements found, output exactly: []
 CONVERSATION EXCERPT:
 `;
 
+/**
+ * Build an isolated `claude -p` argv for one-shot JSON quote extraction.
+ *
+ * Isolation flags are load-bearing:
+ *  - `--strict-mcp-config` (with no `--mcp-config`) prevents booting user MCP
+ *    servers (which previously leaked orphaned `@cloudflare/mcp-server-cloudflare`
+ *    processes spinning at 15-50% CPU each when the 30s timeout fired).
+ *  - `--setting-sources ""` skips recursive Stop/SessionStart hooks (e.g.
+ *    `linear-bus-pull`, `quote-harvester` itself).
+ *  - `--no-session-persistence`, `--disable-slash-commands`, `--tools ""` keep
+ *    the call stateless, fast (~2s), and tool-free; prompt is passed on stdin.
+ *  - `--model haiku` avoids burning premium quota on simple extraction.
+ */
+export function buildClaudeExtractionArgv(): string[] {
+  return [
+    "claude",
+    "-p",
+    "--model",
+    "haiku",
+    "--strict-mcp-config",
+    "--setting-sources",
+    "",
+    "--no-session-persistence",
+    "--disable-slash-commands",
+    "--tools",
+    "",
+  ];
+}
+
 async function runLlmExtraction(content: string): Promise<ExtractedQuote[]> {
   const prompt = EXTRACTION_PROMPT_PREFIX + content;
-  // Write prompt to a temp file to avoid shell quoting issues
+  // Write prompt to a temp file for Gemini's @path interface
   const tmpPath = join(
     homedir(),
     `.cyborg-state/coordination/qh-prompt-${Date.now()}.txt`,
@@ -661,8 +690,8 @@ async function runLlmExtraction(content: string): Promise<ExtractedQuote[]> {
     ]);
     if (geminiResult !== null) return parseExtractedQuotes(geminiResult);
 
-    // Fallback: claude
-    const claudeResult = await tryLlmCall(["claude", "-p", "@" + tmpPath]);
+    // Fallback: isolated claude -p (no MCPs, no hooks, prompt via stdin)
+    const claudeResult = await tryLlmCall(buildClaudeExtractionArgv(), prompt);
     if (claudeResult !== null) return parseExtractedQuotes(claudeResult);
   } finally {
     try {
@@ -675,28 +704,41 @@ async function runLlmExtraction(content: string): Promise<ExtractedQuote[]> {
   return [];
 }
 
-async function tryLlmCall(argv: string[]): Promise<string | null> {
+export async function tryLlmCall(
+  argv: string[],
+  stdinText?: string,
+  timeoutMs = 30_000,
+): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const proc = Bun.spawn(argv, {
+      stdin: stdinText !== undefined ? new Response(stdinText) : "ignore",
       stdout: "pipe",
       stderr: "pipe",
     });
-    const timeout = new Promise<null>((resolve) =>
-      setTimeout(() => resolve(null), 30_000),
-    );
+    let timedOut = false;
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve(null);
+      }, timeoutMs);
+    });
     const result = await Promise.race([
-      proc.exited.then(async () => {
+      proc.exited.then(async (exitCode) => {
+        if (exitCode !== 0) return null;
         const out = await new Response(proc.stdout).text();
         return out.trim() || null;
       }),
       timeout,
     ]);
-    if (result === null) {
-      proc.kill();
+    if (timedOut) {
+      proc.kill("SIGTERM");
     }
     return result;
   } catch {
     return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
