@@ -9,6 +9,7 @@ Checks that every image template contains:
 Usage:
   python3 HOW.py '{"html_file": "/abs/path/template.html"}'
   python3 HOW.py '{"html_file": "/abs/path/template.html", "brand_spec": "/path/brand-spec.json"}'
+  python3 HOW.py '{"html_file": "/abs/path/template.html", "image_class": "nugget_card"}'
 """
 from __future__ import annotations
 
@@ -45,6 +46,8 @@ def main() -> int:
         print(json.dumps({"verdict": "BLOCK", "reason": f"Invalid JSON: {e}"}))
         return 1
 
+    # Forward the raw context unchanged, preserving image_class presence and value.
+    # Campaign asset classes are resolved by check.py, ahead of this context default.
     proc = subprocess.run(
         [sys.executable, str(SCRIPT_DIR / "check.py"), context_raw],
         capture_output=True,
