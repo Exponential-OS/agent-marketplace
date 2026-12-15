@@ -88,7 +88,7 @@ Each teammate: owns its piece, works in an isolated worktree (never the shared p
 Run autonomously through reversible work. Gate A is always a human stop; Gate B is a locked merge gate whose default is autonomous merge on CI green.
 
 - **GATE A:** human approves `docs/plans/<slug>.md` spec — STOP.
-- **GATE B:** locked merge gate, not a mandatory human stop. DEFAULT = auto-merge on CI green (`gh pr merge --auto --squash`). STOP at PR for a human only when the session or ticket carries the single brake, or risk auto-applies it: **"human merge needed"** / `human-merge`. See Stage 8 for the exact locked model.
+- **GATE B:** locked merge gate, not a mandatory human stop. DEFAULT = autonomous merge once CI has **concluded** green, via `skills/ship-feature/merge/run.ts` — never `gh pr merge --auto`, which on an unprotected repo merges at once (XOS-534). STOP at PR for a human only when the session or ticket carries the single brake, or risk auto-applies it: **"human merge needed"** / `human-merge`. See Stage 8 for the exact locked model.
 - **GATE A.5 (Change-Manifest):** between Gate A and the build — a fail-hard cross-family check that the build's Change Manifest enumerates every removal/migration the spec implies. A "replaces"-language spec with an empty `− removed`/`⚙ migrated` is BLOCKED (names the missing removal + remediation). See **Gate-A.5**.
 - **GATE A.7 (Design-Reasoning Review):** between Gate-A.5 and Stage 4 — an enforced design review of the approved spec + Change Manifest. Missing/stale/RED/UNREACHABLE verdicts BLOCK Stage 4 through `rules/design-review-gate`, not prose.
 
@@ -836,7 +836,7 @@ ONE concept, ONE phrase to remember: **"human merge needed"** (matches the `huma
 **Cross-family receipt backstop (XOS-138):** `ship-feature-gate` now FAIL-HARD blocks `gh pr merge` when the target PR body lacks the `ship-feature-judge-receipt:v1` receipt from Stage 6. This is the structural backstop for the human-visible receipt in the PR body.
 
 ```text
-DEFAULT = auto-merge on CI green  (gh pr merge --auto --squash)
+DEFAULT = autonomous merge once CI has CONCLUDED green  (skills/ship-feature/merge/run.ts)
 STOP at PR for a human to merge IF either:
   • the user says "human merge needed" in the session   → that session stops at PR
   • the ticket has the `human-merge` label (or says "human merge needed" in its text) → that ticket stops at PR
@@ -853,11 +853,26 @@ If Gate B does not stop, **hand merge + deploy to a Haiku sub-agent** (`claude -
 
 **Never open-and-wander (the anti-collision rule).** The pipeline does NOT open a PR and move on — a PR left untended is where "sits waiting → forgets to rebase → collision mess" is born (a SELF-MONITORING / no-silent-stall violation). The Haiku/Monitor watcher owns the PR THROUGH to a terminal state: it watches checks to green, rebases on `main` drift, merges, and reports — or, if the watcher stalls or the PR blocks, it escalates loudly. A run is not "done" with a PR still open unless Gate B explicitly parked it for human merge. Because CI is a thin backstop and the real gates already ran locally (see the local-first gate rule), the watcher's wait is short — it is not babysitting a 10-minute Actions matrix that re-runs local work.
 
-1. The Haiku sub-agent queues the autonomous merge:
+1. The Haiku sub-agent runs the merge primitive, which waits and then merges:
 
 ```bash
-gh pr merge --auto --squash
+bun run ${CLAUDE_PLUGIN_ROOT}/skills/ship-feature/merge/run.ts <pr-number> --repo <owner/name>
 ```
+
+Give the Bash call an explicit timeout above the primitive's own (30 min default) — it is a wait, and an outer kill reports nothing. Exit 0 means merged **and re-read as merged**; exit 1 means it did not merge, with a WHAT/HOW to act on.
+
+**Never `gh pr merge --auto` here (XOS-534).** `--auto` only waits for checks that branch protection *requires*. This pipeline runs with no branch protection, so `--auto` has nothing to wait for and merges at once. Measured on brand-amplification-engine PR #23: `test: pending`, `--auto`, `state: MERGED`, then `test: FAILURE` and a red main. A hand-rolled "wait until the rollup is green" is not enough either: on xos PR #63 the rollup listed only `test: SUCCESS` when read, SonarCloud reported FAILURE 19 seconds later, and the PR merged 6 seconds after that.
+
+**→ ENFORCE (the documented path):** `bun run ${CLAUDE_PLUGIN_ROOT}/skills/ship-feature/merge/run.ts` — it never passes `--auto`, and it is what this stage runs. **Against a direct `gh pr merge --auto`, it is `[NOT CODIFIED — owner: exponential-developer, ETA: 2026-12-28]`.** Nothing stops an agent typing the command by hand. The structural half belongs in `ship-feature-gate`'s merge interception — refuse a `gh pr merge` whose rollup is empty, pending or red — but that gate is deliberately unwired and has an open PR (#62) in the same handler; it lands with the shared marker/identity primitive (XOS-533).
+
+What the primitive requires before it merges, and why:
+
+- **Non-empty rollup.** An empty rollup is "nothing ran", not "nothing failed". It waits out check registration, then refuses.
+- **Every check concluded.** Pending means wait, up to the timeout, then fail loudly.
+- **Every check green, at least one actually run.** All-skipped proves nothing.
+- **Green held for a settle window, with no new checks surfacing.** Checks arrive in waves (workflow jobs first, third-party apps later); a new one restarts the clock.
+- **The same head commit throughout**, then `--match-head-commit` on the merge, so it can only merge the exact commit it watched.
+- **Nothing advisory by default.** To let a named check report without blocking, pass `--advisory "<check name>"` explicitly, so the exception is visible at the call site. Do not do this to get past a red check you have not read: the SonarCloud failure on PR #63 was real (duplicated code across three gates, now XOS-533).
 
 2. After the PR is merged, if the repo has a relevant `ship-*` command, the Haiku sub-agent runs that.
 3. Else the Haiku sub-agent runs the default deploy path:

@@ -1,3 +1,134 @@
+## [2.11.0] - 2026-12-14 - Stage 8 merges only once CI has concluded green
+
+Stage 8 prescribed `gh pr merge --auto --squash` as "auto-merge on CI green". `--auto` only
+waits for checks that branch protection *requires*, and this pipeline runs with no branch
+protection — so `--auto` had nothing to wait for and merged at once. The flag was being
+treated as if it were the wait. (XOS-534.)
+
+| PR | what happened |
+| -- | -- |
+| brand-amplification-engine #23 | `test: pending` → `--auto` → `state: MERGED` → `test: FAILURE`, main red until a fix-forward |
+| xos #63 | the rollup listed only `test: SUCCESS` when read; SonarCloud reported FAILURE **19s later**; the PR merged **6s after that** |
+
+The second row is mine, from earlier the same day, and it is the more useful one: I was not
+using `--auto`. I was hand-rolling "wait until the rollup is green" on every merge, and it was
+just as broken, only slower. A rollup can be all-green while still missing a check that has
+not surfaced yet.
+
+### `skills/ship-feature/merge/run.ts`
+
+Stage 8 now runs a primitive that waits, then merges, then re-reads the PR to confirm. It
+refuses to merge unless:
+
+- the rollup is **non-empty** — empty means nothing ran, not nothing failed;
+- every check has **concluded** — pending means wait, then fail loudly at the timeout;
+- every check is **green and at least one actually ran** — all-skipped proves nothing;
+- green **held for a settle window with no new checks surfacing** — checks arrive in waves,
+  workflow jobs first and third-party apps later, and a new one restarts the clock;
+- the **head commit never moved**, and the merge itself passes `--match-head-commit`, so it can
+  only merge the exact commit it watched go green.
+
+Nothing is advisory by default. `--advisory "<check>"` lets a named check report without
+blocking, so any exception is explicit at the call site. The SonarCloud failure on #63 was
+real — 3.7% duplication on new code, the liveness function copied into a third gate, which is
+XOS-533 — so the default does not carve it out.
+
+### What is deliberately not done here
+
+The primitive enforces this on the documented path. It does **not** stop an agent from typing
+`gh pr merge --auto` by hand; that belongs in `ship-feature-gate`'s merge interception, which is
+unwired and has an open PR (#62) in the same handler. Marked `[NOT CODIFIED]` in SKILL.md with an
+owner and date, rather than implied.
+
+### Verification
+
+Led by the two real incidents replayed. Two mutants survived the first pass, and each showed a
+test passing for the wrong reason: a blanket-advisory bug slipped through because its
+"required failure still blocks" case had no passing check, so the all-skipped rule produced the
+FAIL instead; and the check-set tracking was untested because a late check that *fails* ends
+the run before set changes matter — the case that needs it is checks surfacing in waves.
+
+### What the cross-family review changed
+
+The OpenAI lane could not run: the workspace was **out of credits**, and both Codex attempts
+returned that error rather than a review. (I first read the empty output as a formatting
+mismatch in my own filter — it was not; there was no review to filter.) The review came from
+**Gemini** instead, and it found defects in the primitive itself, all fixed here:
+
+- **It could hang forever.** There was no overall timeout while green, so checks that kept
+  surfacing reset the settle clock indefinitely; a non-numeric timing flag became `NaN`, which
+  disabled the timeout outright. Now there is one budget regardless of verdict, and every timing
+  value is validated.
+- **An empty head SHA dropped the pin.** A missing `headRefOid` became `""`, and
+  `--match-head-commit ""` makes `gh` omit the guard. Now a non-SHA head is refused twice — in
+  the decision and in the command builder.
+- **A `gh` warning corrupted the read.** stdout and stderr were concatenated before
+  `JSON.parse`; now they are kept apart, and `spawnSync`'s error is no longer discarded.
+- **The merge outcome was read once.** GitHub's read side lags, so a real merge could be
+  reported as a failure, and a merge command that timed out after GitHub accepted it was never
+  re-read. Now the outcome is re-read with retries in both directions.
+- **A conflicted PR was blamed on missing CI.** GitHub skips `pull_request` workflows on a
+  conflict, leaving an empty rollup; conflicts are now checked first.
+- **Re-runs blocked forever.** Duplicate check names are now judged by their latest attempt —
+  and without timestamps, by the *worse* outcome, so an ambiguous duplicate can only block.
+- **Advisory was abusable.** A passing advisory check could stand in for required checks that
+  never ran; a waiver was not disclosed; a typo silently matched nothing; and
+  `--advisory --settle-ms 1000` swallowed a flag as a check name. All four fixed, and every
+  waiver now appears in the success message.
+- Also: a `CHANGES_REQUESTED` review now blocks, and one transient read error is retried rather
+  than failing the merge.
+
+A **second Gemini pass** over the fixed code confirmed no double merge, and found five more:
+
+- **A merge by someone else read as ours.** If our pinned merge was refused because another
+  head was merged meanwhile, the re-read saw `MERGED` and reported success. Success now requires
+  the PR to be merged *at the commit whose checks were watched*; anything else is a failure that
+  says which commit actually landed.
+- **De-duplication could hide a failure.** It compared one entry's start time with another's
+  finish time, broke ties toward whichever came later in the array, and merged same-named jobs
+  from different workflows. Now only like fields are compared (`startedAt`, then `createdAt`,
+  which is all a status context carries, then `completedAt`); a tie or no common field keeps
+  the worse outcome; and the workflow is part of the key.
+- **`CHANGES_REQUESTED` was still invisible here.** `reviewDecision` is null without branch
+  protection — the normal case for this pipeline — so the earlier fix never fired. Each
+  reviewer's latest review is now read too.
+- **An empty rollup was judged before mergeability was known.** It now waits for GitHub to
+  compute mergeability, so a conflict is reported as a conflict.
+- **Advisory typos only surfaced after a merge.** They now appear on every refusal too, where
+  they are most likely the explanation; an empty `--advisory` name is rejected.
+
+**Not fixed, and inherent to poll-then-merge without branch protection** — tracked separately:
+a required check that never reports at all (there is no declared list of required checks to
+compare against), rollup truncation past GitHub's page size, a base branch that advances after
+CI passed, and the residual window between the last poll and the merge for anything other than
+the head commit.
+
+### The primitive refused its own PR
+
+Run against this PR to merge it, the primitive waited through the settle window and then
+**refused**: SonarCloud's quality gate had failed after `test` passed. That is the PR #63 case,
+caught this time. The findings were real and are fixed here: an `Array.prototype.sort()`
+without a compare function (Sonar classes this as a bug — the D reliability rating), `gh`
+looked up on `PATH` for every call (now resolved once to an absolute path), cognitive
+complexity of 30 and 19 in the two core functions (split into single-purpose helpers, no
+behaviour change), a nested template literal, and a bare `child_process` import.
+
+Re-running the mutants after that refactor found one more gap: green that drops to pending and
+comes back with the same check names (a re-run) was not proven to restart the settle clock. It
+is now.
+
+44 tests. **38 distinct mutants, every one killed** — the original twelve re-verified after the
+rewrite, one per first-round fix, and thirteen for the second round. One second-round mutant
+survived at first (no test had entries with *different* timestamp fields); a test was added and
+it now dies. The parser was re-run against real `gh` output for a merged and an open PR,
+read-only, including that a merged PR keeps its final head as `headRefOid`, which the
+merged-at-our-commit check relies on. Wired into CI's run and count steps, since a suite CI
+does not collect reads as green.
+
+588 passing across all counted suites; CI's floor raised 544 → 588.
+
+---
+
 ## [2.10.0] - 2026-12-14 - design-review-gate: three defects, one root cause
 
 Stage 4 is gated by `design-review-gate`: a build may not start until the spec's design
