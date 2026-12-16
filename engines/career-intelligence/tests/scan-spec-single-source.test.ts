@@ -46,5 +46,13 @@ test("CI runs Bun as a hard gate and versions agree", () => {
   const step = ci.split("\n").find(line => line.includes("run: bun test tests/"));
   expect(step).toBeDefined(); expect(step).not.toContain("|| true");
   expect(ci).not.toContain("CAREER_OS_HOME");
-  expect(JSON.parse(readFileSync(resolve(skillDir, "../../.claude-plugin/plugin.json"), "utf8")).version).toBe("2.0.0");
+  // The plugin version must agree with the newest CHANGELOG heading. This asserted the
+  // literal "2.0.0" until 2026-12-16, which made the test's name false and froze the
+  // release: any bump failed CI until someone edited this line (XOS-562's 2.0.1 did).
+  const version = JSON.parse(readFileSync(resolve(skillDir, "../../.claude-plugin/plugin.json"), "utf8")).version;
+  expect(version).toMatch(/^\d+\.\d+\.\d+$/);
+  const changelog = readFileSync(resolve(skillDir, "../../CHANGELOG.md"), "utf8");
+  const latest = changelog.match(/^## \[(\d+\.\d+\.\d+)\]/m);
+  expect(latest).not.toBeNull();
+  expect(version).toBe(latest![1]);
 });

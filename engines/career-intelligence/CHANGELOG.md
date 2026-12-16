@@ -2,6 +2,26 @@
 <!-- this file is the historical changelog. Entries reference the original author/user as provenance, not runtime data. -->
 # Changelog
 
+## [2.0.1] — 2026-12-16 — honest sync errors
+
+### Fixed
+- The git sync hook no longer claims "auto-rebase hit a content conflict" for a
+  failure it never diagnosed. That message was the else-branch catch-all and was
+  wrong 286 times out of 288: `rebase --autostash` had refused to START because
+  the index held unmerged entries, so no rebase ran and no conflict existed.
+  It sent readers hunting for a merge conflict while the real remedy was a
+  single-path checkout, which is why one wedged file blocked syncing for two days.
+- Added a pre-check: when the index has unmerged entries the hook skips the
+  rebase entirely (it cannot succeed), names each affected path once, and emits a
+  copy-pasteable recovery command scoped to the first path.
+- The genuine-failure branch now reports git's own stderr instead of a hardcoded
+  cause, and `rebase --abort` runs only when a rebase is actually in progress, so
+  "fatal: no rebase in progress" stops polluting the log.
+- Neighbouring "no origin remote" and "fetch failed" messages gained a HOW.
+
+Refs XOS-562. Targeting of `WORKSPACE_ROOT="$(pwd)"` is deliberately unchanged
+(XOS-564 Q2).
+
 ## [2.0.0] — 2026-11-17 — single-source job scanning
 
 Breaking: the project-scoped scanner resolves career data from workspace root;
