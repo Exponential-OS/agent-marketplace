@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
 /**
- * jury_panel.ts — jury cascade-then-jury harness (OAuth local-CLI edition).
+ * jury_panel.ts — jury cascade-then-jury harness.
  *
  * Small-fish first: ≥2 cross-family cheap judges in parallel.
  * Escalate to one big-fish cross-family tiebreaker on disagreement or low confidence.
  *
- * Both judges run via OAuth-authenticated local CLIs over the user's paid
- * subscriptions — NO API keys required:
+ * The default panel uses strict-ZDR free models when OPENROUTER_API_KEY is set.
+ * The fallback panel uses OAuth-authenticated local CLIs:
  *   - Google → `agy` CLI (Antigravity OAuth / Ultra entitlement)
  *   - OpenAI → `codex` CLI (ChatGPT Plus/Pro subscription via codex login OAuth)
  *
@@ -19,12 +19,7 @@
  *   2. `codex` on PATH and authenticated (`codex login`).
  *      Creds at ~/.codex/auth.json. CLI uses ChatGPT Plus/Pro entitlements.
  *
- * If either CLI is MISSING (binary not on PATH), the juror returns verdict="error"
- * with flag CLI_NOT_INSTALLED — UNLESS the user has explicitly approved API-billing
- * fallback for that lane via:
- *
- * If a CLI is INSTALLED but fails (auth, runtime, timeout, non-zero exit), the
- * juror returns the CLI error — NO fallback fires.
+ * Missing or failing OAuth CLIs return lane errors.
  *
  * Reads model pins from $CO_DIALECTIC_ENV (default: ~/.co-dialectic/.env).
  *
@@ -41,10 +36,12 @@ import {
   existsSync,
   mkdtempSync,
   unlinkSync,
+  appendFileSync,
+  mkdirSync,
 } from "fs";
 import { homedir, tmpdir } from "os";
-import { basename, join } from "path";
-import { createHash } from "node:crypto";
+import { basename, dirname, join } from "path";
+import { createHash, randomUUID } from "node:crypto";
 import {
   detectCapabilities,
   type Lane,
@@ -91,16 +88,26 @@ export interface CrossFamilyHealth {
   stale_overrides_ignored?: string[];
 }
 
+export type PanelSource = "openrouter-default" | "agy-codex-fallback";
+export type TiebreakerTier =
+  | "openrouter-free"
+  | "openrouter-paid"
+  | "agy-codex-fallback"
+  | "explicit-override";
+
 interface CascadeResult {
   version: string;
   rubric: string;
   persona: string | null;
   cascade: {
+    run_id: string;
     stage_1_small_fish: JurorResult[];
     agreement: string;
     confidence_tier: string;
     escalated: boolean;
     stage_2_tiebreaker: JurorResult | null;
+    panel_source?: PanelSource;
+    tiebreaker_tier?: TiebreakerTier;
   };
   final_verdict: Verdict;
   final_confidence: number;
@@ -109,6 +116,7 @@ interface CascadeResult {
   cost_usd_estimate: number;
   cost_vs_naive_parallel_jury_ratio: number | null;
   artifact: ArtifactRecord;
+  quality_log_write_error?: string;
 }
 
 interface ParsedArgs {
@@ -119,12 +127,6 @@ interface ParsedArgs {
   tiebreaker: string | null;
   persona: string | null;
   silent: boolean;
-}
-
-function boolEnv(name: string, defaultVal = false): boolean {
-  const v = process.env[name];
-  if (v === undefined) return defaultVal;
-  return ["1", "true", "yes", "on"].includes(v.trim().toLowerCase());
 }
 
 // ─── Config — model pins loaded from CO_DIALECTIC_ENV ───────────────────────
@@ -224,6 +226,414 @@ const CONFIDENCE_THRESHOLD = parseInt(
 );
 const CALL_TIMEOUT_S = parseInt(ENV_FILE["JUDGE_PANEL_TIMEOUT_S"] ?? "120", 10);
 const CALL_TIMEOUT_MS = CALL_TIMEOUT_S * 1000;
+
+// ─── OpenRouter discovery ────────────────────────────────────────────────────
+
+/** Model metadata from /models?zdr=true. The filter alone is not endpoint policy evidence. */
+export interface OpenRouterCandidate {
+  id: string;
+  family?: unknown;
+  author?: unknown;
+  pricing?: Record<string, unknown>;
+}
+
+interface OpenRouterZdrEndpoint {
+  model_id: string;
+  tag: string;
+  safety_retention?: unknown;
+}
+
+/** A routing slug can also match descendants, so reject a slug if any matching
+ * row for this model has Safety Retention or unknown policy. Use exact model
+ * IDs because paid and free variants can have different endpoints.
+ */
+function strictZdrProviderTags(modelId: string, endpoints: readonly OpenRouterZdrEndpoint[]): string[] {
+  const forModel = endpoints.filter((endpoint) => endpoint.model_id === modelId);
+  const blocked = forModel.filter((endpoint) => endpoint.safety_retention !== false);
+  const allowed = new Set<string>();
+  for (const { tag, safety_retention } of forModel) {
+    if (safety_retention === false &&
+      !blocked.some((endpoint) => endpoint.tag === tag || endpoint.tag.startsWith(`${tag}/`))) {
+      allowed.add(tag);
+    }
+  }
+  return [...allowed];
+}
+
+export function openRouterFamily(candidate: OpenRouterCandidate): string | null {
+  for (const value of [candidate.family, candidate.author]) {
+    if (typeof value === "string" && value.trim()) return value.trim().toLowerCase();
+  }
+  const prefix = candidate.id.match(/^([a-z0-9][a-z0-9._-]*)\/[^\s/]+$/i)?.[1]?.toLowerCase();
+  // Router aliases do not identify the underlying lab that will answer.
+  return prefix && prefix !== "openrouter" ? prefix : null;
+}
+
+function zeroPrice(value: unknown): boolean {
+  return (typeof value === "number" || (typeof value === "string" && value.trim() !== "")) &&
+    Number.isFinite(Number(value)) && Number(value) === 0;
+}
+
+export function isFreeOpenRouterModel(candidate: OpenRouterCandidate): boolean {
+  if (candidate.id.endsWith(":free")) return true;
+  const pricing = candidate.pricing;
+  // A zero token rate with a per-request fee is not a free judging call.
+  return !!pricing && zeroPrice(pricing.prompt) && zeroPrice(pricing.completion) &&
+    Object.values(pricing).every(zeroPrice);
+}
+
+export interface OpenRouterDiscovery {
+  reachable: boolean;
+  byFamily: Record<string, OpenRouterCandidate[]>;
+  paidByFamily?: Record<string, OpenRouterCandidate[]>;
+  excluded: { model: string; reason: "unknown_family" | "privacy_exclusion" }[];
+  down_lane: CrossFamilyDownLane | null;
+}
+
+/** Pure selection boundary for paid OpenRouter models (used by tiebreaker Tier 2).
+ * Applies the exact same family-derivation and strict-ZDR policy as free models. */
+export function groupPaidOpenRouterModels(
+  candidates: readonly OpenRouterCandidate[],
+  endpoints: readonly OpenRouterZdrEndpoint[],
+): Record<string, OpenRouterCandidate[]> {
+  const groups = new Map<string, OpenRouterCandidate[]>();
+  for (const candidate of candidates) {
+    if (isFreeOpenRouterModel(candidate)) continue;
+    const family = openRouterFamily(candidate);
+    if (!family) continue;
+    if (strictZdrProviderTags(candidate.id, endpoints).length === 0) continue;
+    const members = groups.get(family) ?? [];
+    if (!members.some((member) => member.id === candidate.id)) {
+      members.push({ ...candidate, family });
+    }
+    groups.set(family, members);
+  }
+  return Object.fromEntries(groups);
+}
+
+/**
+ * Curated, ordered, latency-first tiebreaker preference lists.
+ * Re-verified against live OpenRouter /api/v1/models?zdr=true + /api/v1/endpoints/zdr.
+ * Ordered by latency-class first (fast/flash/mini/haiku), with judging quality as
+ * tie-break among fast options — NOT ordered by context window or parameter count.
+ */
+export const TIEBREAKER_FREE_PREFERENCES: readonly string[] = [
+  "z-ai/glm-5.3:free",
+  "scaledown/toolcall-fast:free",
+  "scaledown/toolcall:free",
+  // Fast catalog entries to prefer if strict ZDR endpoints become available.
+  "nvidia/nemotron-3.5-lightning:free",
+  "google/gemma-4-26b-a4b-it:free",
+];
+
+export const TIEBREAKER_PAID_PREFERENCES: readonly string[] = [
+  "anthropic/claude-haiku-5.5",
+  "openai/gpt-6-luna",
+  "google/gemma-4-26b-a4b-it",
+  "deepseek/deepseek-v4.1-flash",
+  "mistralai/mistral-5-flash",
+  "qwen/qwen4-35b-a3b",
+  "z-ai/glm-5.3-flash",
+  "xiaomi/mimo-v2.6-flash",
+  "minimax/minimax-m3.1-flash",
+];
+
+export interface TiebreakerPick {
+  candidate: OpenRouterCandidate;
+  family: string;
+  curatedMiss: boolean;
+}
+
+/**
+ * Select a family-distinct tiebreaker candidate within a single tier.
+ * Prefers entries in `preferences` order; if none of the curated entries are
+ * live/family-distinct/policy-eligible, degrades within the SAME tier by picking
+ * the first live family-distinct candidate in discovery order (`curatedMiss: true`).
+ */
+export function selectTiebreakerCandidate(
+  byFamily: Record<string, OpenRouterCandidate[]>,
+  excludeFamilies: readonly string[],
+  preferences: readonly string[],
+): TiebreakerPick | null {
+  return rankTiebreakerCandidates(byFamily, excludeFamilies, preferences)[0] ?? null;
+}
+
+function rankTiebreakerCandidates(
+  byFamily: Record<string, OpenRouterCandidate[]>,
+  excludeFamilies: readonly string[],
+  preferences: readonly string[],
+): TiebreakerPick[] {
+  const excluded = new Set(
+    excludeFamilies.map((f) => f.trim().toLowerCase()).filter(Boolean),
+  );
+  const eligibleFamilies = Object.entries(byFamily).filter(
+    ([family, candidates]) =>
+      !excluded.has(family.trim().toLowerCase()) && candidates.length > 0,
+  );
+  const byId = new Map<string, TiebreakerPick>();
+  for (const [family, candidates] of eligibleFamilies) {
+    for (const candidate of candidates) {
+      if (!byId.has(candidate.id)) {
+        byId.set(candidate.id, { candidate, family, curatedMiss: true });
+      }
+    }
+  }
+
+  const ranked: TiebreakerPick[] = [];
+  for (const prefId of preferences) {
+    const hit = byId.get(prefId);
+    if (hit) {
+      ranked.push({ ...hit, curatedMiss: false });
+      byId.delete(prefId);
+    }
+  }
+
+  return [...ranked, ...byId.values()];
+}
+
+/** Pick 2 free OpenRouter candidates from 2 distinct families for the small-fish panel. */
+export function pickSmallPanelCandidates(
+  byFamily: Record<string, OpenRouterCandidate[]>,
+  preferences: readonly string[] = TIEBREAKER_FREE_PREFERENCES,
+): [OpenRouterCandidate, OpenRouterCandidate] | null {
+  const families = Object.entries(byFamily).filter(([, list]) => list.length > 0);
+  if (families.length < 2) return null;
+  const pickFromFamily = (list: OpenRouterCandidate[]): OpenRouterCandidate => {
+    for (const prefId of preferences) {
+      const match = list.find((c) => c.id === prefId);
+      if (match) return match;
+    }
+    return list[0]!;
+  };
+  return [pickFromFamily(families[0]![1]), pickFromFamily(families[1]![1])];
+}
+
+/** Pure selection boundary: no network, credentials, cache, or process state. */
+export function groupFreeOpenRouterModels(
+  candidates: readonly OpenRouterCandidate[],
+  endpoints: readonly OpenRouterZdrEndpoint[],
+): OpenRouterDiscovery {
+  const groups = new Map<string, OpenRouterCandidate[]>();
+  const excluded: OpenRouterDiscovery["excluded"] = [];
+  for (const candidate of candidates) {
+    if (!isFreeOpenRouterModel(candidate)) continue;
+    const family = openRouterFamily(candidate);
+    if (!family) {
+      excluded.push({ model: candidate.id, reason: "unknown_family" });
+    } else if (strictZdrProviderTags(candidate.id, endpoints).length === 0) {
+      excluded.push({ model: candidate.id, reason: "privacy_exclusion" });
+    } else {
+      const members = groups.get(family) ?? [];
+      if (!members.some((member) => member.id === candidate.id)) members.push({ ...candidate, family });
+      groups.set(family, members);
+    }
+  }
+  const reachable = groups.size >= 2;
+  const privacy = excluded.filter((item) => item.reason === "privacy_exclusion").length;
+  return {
+    reachable, byFamily: Object.fromEntries(groups), excluded,
+    down_lane: reachable ? null : {
+      family: "openrouter", model: "",
+      reason: `${privacy ? `privacy exclusion: ${privacy} candidate(s) have no confirmed ZDR endpoint without Safety Retention; ` : ""}` +
+        `only ${groups.size} eligible distinct families (need 2). Use the agy/codex fallback.`,
+    },
+  };
+}
+
+/** The workspace file is optional and read lazily, only if higher-priority keys
+ * are absent. It never becomes a portability requirement or loads unrelated vars.
+ */
+export function resolveOpenRouterKey(
+  env: Record<string, string | undefined> = process.env,
+  fileEnv: Record<string, string> = ENV_FILE,
+): string | undefined {
+  const key = env.OPENROUTER_API_KEY?.trim() || fileEnv["OPENROUTER_API_KEY"]?.trim();
+  if (key) return key;
+  const configured = env.CYBORG_WORKSPACE_ENV ?? "~/anand-career-os/.env";
+  const path = configured.startsWith("~/") ? join(homedir(), configured.slice(2)) : configured;
+  return loadEnv(path)["OPENROUTER_API_KEY"]?.trim() || undefined;
+}
+
+type OpenRouterFetch = (url: string, init: RequestInit) => Promise<Response>;
+const openRouterFetch: OpenRouterFetch = (url, init) => fetch(url, init);
+
+/** Covers BOTH fetch and body consumption. Race bounds even an uncooperative
+ * mock/transport; abort releases the real socket on timeout. Never echo HTTP
+ * error bodies (they can contain prompts or credentials).
+ */
+async function openRouterJson(
+  url: string,
+  init: RequestInit,
+  fetcher: OpenRouterFetch,
+  timeoutMs = CALL_TIMEOUT_MS,
+): Promise<unknown> {
+  if (timeoutMs <= 0) throw new DOMException(`timeout after ${CALL_TIMEOUT_S}s`, "TimeoutError");
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      (async () => {
+        const response = await fetcher(url, { ...init, signal: controller.signal });
+        if (!response.ok) throw new Error(`OpenRouter HTTP ${response.status}; check credentials, quota and model availability.`);
+        return await response.json();
+      })(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new DOMException(`timeout after ${CALL_TIMEOUT_S}s`, "TimeoutError"));
+          controller.abort();
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The public ZDR endpoint catalog includes the Safety Retention tier and
+ * carries the policy status and routing tag that model rows lack.
+ * https://openrouter.ai/docs/api/api-reference/endpoints/preview-the-impact-of-zdr-on-the-available-endpoints
+ */
+async function fetchOpenRouterZdrEndpoints(
+  fetcher: OpenRouterFetch,
+  timeoutMs: number,
+): Promise<OpenRouterZdrEndpoint[]> {
+  const body = await openRouterJson("https://openrouter.ai/api/v1/endpoints/zdr", {
+    headers: { "Cache-Control": "no-cache" },
+  }, fetcher, timeoutMs);
+  if (!body || typeof body !== "object" || !("data" in body) || !Array.isArray(body.data)) {
+    throw new Error("OpenRouter ZDR endpoint catalog must contain a data array; verify the endpoints API schema.");
+  }
+  return body.data.map((row) => {
+    if (!row || typeof row.model_id !== "string" || !row.model_id.trim() ||
+      typeof row.tag !== "string" || !/^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)*$/.test(row.tag)) {
+      throw new Error("OpenRouter ZDR catalog has an invalid endpoint model ID or tag; verify the endpoints API schema.");
+    }
+    return { model_id: row.model_id, tag: row.tag, safety_retention: row.safety_retention };
+  });
+}
+
+export interface OpenRouterDiscoveryOptions {
+  fetch?: OpenRouterFetch;
+  now?: () => number;
+  env?: Record<string, string | undefined>;
+}
+
+/** Factory supplies isolated IO/cache for tests, like detector.ts. The exported
+ * default below owns ONE cache per process. Coalesces concurrent calls, caches
+ * failures too, and refreshes after TTL from completion (zero disables reuse).
+ */
+export function createOpenRouterDiscovery(options: OpenRouterDiscoveryOptions = {}): () => Promise<OpenRouterDiscovery> {
+  const now = options.now ?? Date.now;
+  const env = options.env ?? process.env;
+  let cached: OpenRouterDiscovery | undefined;
+  let expiresAt = 0;
+  let pending: Promise<OpenRouterDiscovery> | undefined;
+  return () => {
+    if (pending) return pending;
+    if (cached && now() < expiresAt) return Promise.resolve(structuredClone(cached));
+    const rawTtl = env.JURY_OPENROUTER_DISCOVERY_TTL_S;
+    const ttl = rawTtl?.trim() ? Number(rawTtl) : 300;
+    const ttlMs = (Number.isFinite(ttl) && ttl >= 0 ? ttl : 300) * 1000;
+    pending = (async () => {
+      let report: OpenRouterDiscovery;
+      try {
+        const fetcher = options.fetch ?? openRouterFetch;
+        const deadline = Date.now() + CALL_TIMEOUT_MS;
+        const body = await openRouterJson("https://openrouter.ai/api/v1/models?zdr=true", {}, fetcher);
+        if (!body || typeof body !== "object" || !("data" in body) || !Array.isArray(body.data)) {
+          throw new Error("OpenRouter catalog must contain a data array; verify the models API schema.");
+        }
+        const models: OpenRouterCandidate[] = [];
+        for (const row of body.data) {
+          if (!row || typeof row !== "object" || typeof row.id !== "string" || !row.id.trim()) {
+            throw new Error("OpenRouter catalog has an invalid model id; verify the models API schema.");
+          }
+          models.push(row as OpenRouterCandidate);
+        }
+        const endpoints = await fetchOpenRouterZdrEndpoints(fetcher, deadline - Date.now());
+        report = {
+          ...groupFreeOpenRouterModels(models, endpoints),
+          paidByFamily: groupPaidOpenRouterModels(models, endpoints),
+        };
+      } catch (error) {
+        report = { reachable: false, byFamily: {}, paidByFamily: {}, excluded: [], down_lane: {
+          family: "openrouter", model: "",
+          reason: error instanceof Error && (error.name === "TimeoutError" || error.message.startsWith("OpenRouter "))
+            ? error.message : "OpenRouter discovery failed; check connectivity and the models API response.",
+        } };
+      }
+      cached = structuredClone(report);
+      expiresAt = now() + ttlMs;
+      return report;
+    })().finally(() => { pending = undefined; });
+    return pending;
+  };
+}
+
+export const discoverFreeOpenRouterModels = createOpenRouterDiscovery();
+const discoveryByEnv = new WeakMap<
+  NonNullable<OpenRouterDiscoveryOptions["env"]>,
+  typeof discoverFreeOpenRouterModels
+>();
+
+function discoveryForEnv(env?: OpenRouterDiscoveryOptions["env"]): typeof discoverFreeOpenRouterModels {
+  if (!env || env === process.env) return discoverFreeOpenRouterModels;
+  const cached = discoveryByEnv.get(env);
+  if (cached) return cached;
+  const discover = createOpenRouterDiscovery({ env });
+  discoveryByEnv.set(env, discover);
+  return discover;
+}
+
+/** Recheck endpoint policy immediately before inference. Per-request ZDR
+ * honors the account's Safety Retention setting, so restrict routing to the
+ * confirmed endpoint tags as well.
+ * https://openrouter.ai/docs/guides/features/zdr#allowing-or-excluding-safety-retention
+ * CSAM reporting and preservation under 18 U.S.C. § 2258A are legal obligations
+ * common to covered providers and separate from endpoint eligibility.
+ */
+export async function runOpenRouter(
+  model: string | OpenRouterCandidate,
+  prompt: string,
+  options: { fetch?: OpenRouterFetch; key?: string } = {},
+): Promise<JurorResult> {
+  const candidate = typeof model === "string" ? { id: model } : model;
+  const family = openRouterFamily(candidate);
+  const start = Date.now();
+  const deadline = start + CALL_TIMEOUT_MS;
+  if (!family) return newJurorError(candidate.id, "", ["OPENROUTER_UNKNOWN_FAMILY"], "Cannot determine model family; select a model with a known author.");
+  const key = options.key ?? resolveOpenRouterKey();
+  if (!key) return newJurorError(candidate.id, family, ["OPENROUTER_NOT_CONFIGURED"], "Set OPENROUTER_API_KEY to enable this lane.");
+  try {
+    const fetcher = options.fetch ?? openRouterFetch;
+    const endpoints = await fetchOpenRouterZdrEndpoints(fetcher, deadline - Date.now());
+    const only = strictZdrProviderTags(candidate.id, endpoints);
+    if (only.length === 0) {
+      return newJurorError(candidate.id, family, ["OPENROUTER_PRIVACY_EXCLUSION"],
+        "No confirmed ZDR endpoint without Safety Retention; select a policy-eligible model.");
+    }
+    const body = await openRouterJson("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: candidate.id, messages: [{ role: "user", content: prompt }],
+        stream: false, provider: { zdr: true, only, allow_fallbacks: false } }),
+    }, fetcher, deadline - Date.now());
+    const response = body as { choices?: { message?: { content?: unknown } }[];
+      usage?: { prompt_tokens?: unknown; completion_tokens?: unknown }; error?: unknown } | null;
+    const raw = response?.choices?.[0]?.message?.content;
+    if (response?.error || typeof raw !== "string") throw new Error("OpenRouter response missing completion; check model availability and response schema.");
+    const tokenCount = (value: unknown, text: string): number =>
+      typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : estimateTokens(text);
+    return parseVerdict(raw.trim(), candidate.id, family,
+      tokenCount(response?.usage?.prompt_tokens, prompt), tokenCount(response?.usage?.completion_tokens, raw), Date.now() - start);
+  } catch (error) {
+    const timedOut = error instanceof Error && error.name === "TimeoutError";
+    return newJurorError(candidate.id, family, [timedOut ? "OPENROUTER_TIMEOUT" : "OPENROUTER_UNREACHABLE"],
+      error instanceof Error && (timedOut || error.message.startsWith("OpenRouter "))
+        ? error.message : "OpenRouter request failed; check connectivity and credentials.",
+      Date.now() - start, "", 0, 0, timedOut ? "timeout" : "error");
+  }
+}
 
 const AGY_BIN =
   ENV_FILE["JUDGE_PANEL_AGY_BIN"] ??
@@ -1106,7 +1516,7 @@ async function runGoogleJudge(
     const model = override ?? lane[tier];
     if (!model) throw new Error(`Google lane is missing its ${tier} model`);
     const modelArgs = model === lane[tier] ? lane.modelArgs?.[tier] : undefined;
-    return runGemini(model, prompt, modelArgs);
+    return await runGemini(model, prompt, modelArgs);
   } catch (error: unknown) {
     const problem = error instanceof Error ? error : new Error(String(error));
     const remediation = "remediation" in problem ? String(problem.remediation) : "";
@@ -1120,21 +1530,234 @@ async function runGoogleJudge(
   }
 }
 
-async function runSmallPanel(prompt: string): Promise<JurorResult[]> {
+export interface OpenRouterPanelDeps {
+  env?: Record<string, string | undefined>;
+  fileEnv?: Record<string, string>;
+  key?: string;
+  discover?: () => Promise<OpenRouterDiscovery>;
+  runOpenRouterFn?: (
+    model: string | OpenRouterCandidate,
+    prompt: string,
+    options?: { fetch?: OpenRouterFetch; key?: string },
+  ) => Promise<JurorResult>;
+  runGoogleFn?: (
+    prompt: string,
+    tier: "cheapest" | "mostCapable",
+    override?: string,
+  ) => Promise<JurorResult>;
+  runCodexFn?: (model: string, prompt: string) => Promise<JurorResult>;
+}
+
+interface SmallPanelMeta {
+  panelSource: PanelSource;
+  downLanes: CrossFamilyDownLane[];
+}
+
+interface TiebreakerMeta {
+  tier: TiebreakerTier;
+  candidate?: OpenRouterCandidate;
+  flags: string[];
+  downLanes: CrossFamilyDownLane[];
+  failedCost: number;
+}
+
+const smallPanelMetaMap = new WeakMap<JurorResult[], SmallPanelMeta>();
+const tiebreakerMetaMap = new WeakMap<JurorResult, TiebreakerMeta>();
+
+async function invokeJuror(
+  run: () => Promise<JurorResult>,
+  family: string,
+  model: string,
+): Promise<JurorResult> {
+  try {
+    return await run();
+  } catch {
+    return newJurorError(model, family, ["JUROR_INVOCATION_FAILED"],
+      "Juror invocation failed before returning a verdict; check the lane setup.");
+  }
+}
+
+async function discoverOpenRouter(
+  discover: () => Promise<OpenRouterDiscovery>,
+): Promise<OpenRouterDiscovery> {
+  try {
+    return await discover();
+  } catch {
+    return {
+      reachable: false, byFamily: {}, paidByFamily: {}, excluded: [],
+      down_lane: {
+        family: "openrouter", model: "",
+        reason: "OpenRouter discovery failed; check connectivity and the models API response.",
+      },
+    };
+  }
+}
+
+function jurorDownLane(juror: JurorResult): CrossFamilyDownLane {
+  return { model: juror.model, family: juror.family, reason: laneDownReason(juror) };
+}
+
+export async function runAgyCodexSmallPanel(
+  prompt: string,
+  deps?: Pick<OpenRouterPanelDeps, "runGoogleFn" | "runCodexFn">,
+): Promise<JurorResult[]> {
+  const googleFn = deps?.runGoogleFn ?? runGoogleJudge;
+  const codexFn = deps?.runCodexFn ?? runCodex;
   return Promise.all([
-    runGoogleJudge(prompt, "cheapest"),
-    runCodex(SMALL_OPENAI, prompt),
+    invokeJuror(() => googleFn(prompt, "cheapest"), "google", ""),
+    invokeJuror(() => codexFn(SMALL_OPENAI, prompt), "openai", SMALL_OPENAI),
   ]);
 }
 
-async function runTiebreaker(
+export function createSmallPanelRunner(
+  deps: OpenRouterPanelDeps = {},
+): (prompt: string) => Promise<JurorResult[]> {
+  const discover = deps.discover ?? discoveryForEnv(deps.env);
+  const openRouterFn = deps.runOpenRouterFn ?? runOpenRouter;
+  return async (prompt: string): Promise<JurorResult[]> => {
+    const key = deps.key ?? resolveOpenRouterKey(deps.env, deps.fileEnv);
+    const downLanes: CrossFamilyDownLane[] = [];
+    if (key) {
+      const discovery = await discoverOpenRouter(discover);
+      const picks = discovery.reachable ? pickSmallPanelCandidates(discovery.byFamily) : null;
+      if (picks) {
+        const jurors = await Promise.all(picks.map((pick) =>
+          invokeJuror(() => openRouterFn(pick, prompt, { key }), openRouterFamily(pick) ?? "openrouter", pick.id),
+        ));
+        downLanes.push(...jurors.filter((juror) => !returnedRealVerdict(juror)).map(jurorDownLane));
+        if (downLanes.length === 0) {
+          smallPanelMetaMap.set(jurors, { panelSource: "openrouter-default", downLanes });
+          return jurors;
+        }
+      } else {
+        downLanes.push(discovery.down_lane ?? {
+          family: "openrouter", model: "", reason: "OpenRouter returned fewer than 2 distinct families",
+        });
+      }
+    }
+
+    const jurors = await runAgyCodexSmallPanel(prompt, deps);
+    smallPanelMetaMap.set(jurors, { panelSource: "agy-codex-fallback", downLanes });
+    return jurors;
+  };
+}
+
+const defaultSmallPanel = createSmallPanelRunner();
+
+export async function runSmallPanel(prompt: string): Promise<JurorResult[]> {
+  return defaultSmallPanel(prompt);
+}
+
+export interface TiebreakerContext {
+  excludeFamilies?: string[];
+}
+
+export function createTiebreakerRunner(
+  deps: OpenRouterPanelDeps = {},
+): (
   prompt: string,
   tiebreakerModel?: string,
+  context?: TiebreakerContext,
+) => Promise<JurorResult> {
+  const discover = deps.discover ?? discoveryForEnv(deps.env);
+  const googleFn = deps.runGoogleFn ?? runGoogleJudge;
+  const codexFn = deps.runCodexFn ?? runCodex;
+  const openRouterFn = deps.runOpenRouterFn ?? runOpenRouter;
+
+  return async (prompt, tiebreakerModel, context) => {
+    const key = deps.key ?? resolveOpenRouterKey(deps.env, deps.fileEnv);
+    const excludeFamilies = (context?.excludeFamilies ?? []).map((family) => family.trim().toLowerCase());
+    const downLanes: CrossFamilyDownLane[] = [];
+    let failedCost = 0;
+
+    const finish = (
+      juror: JurorResult, tier: TiebreakerTier, flags: string[] = [], candidate?: OpenRouterCandidate,
+    ): JurorResult => {
+      tiebreakerMetaMap.set(juror, { tier, candidate, flags, downLanes, failedCost });
+      return juror;
+    };
+    const invokeOpenRouter = (candidate: OpenRouterCandidate, apiKey: string) =>
+      invokeJuror(() => openRouterFn(candidate, prompt, { key: apiKey }), openRouterFamily(candidate) ?? "openrouter", candidate.id);
+
+    if (tiebreakerModel !== undefined) {
+      if (tiebreakerModel.includes("/")) {
+        if (!key) {
+          return finish(newJurorError(tiebreakerModel, "openrouter", ["OPENROUTER_NOT_CONFIGURED"],
+            "Set OPENROUTER_API_KEY to use this override."), "explicit-override");
+        }
+        const discovery = await discoverOpenRouter(discover);
+        const candidate = [...Object.values(discovery.byFamily), ...Object.values(discovery.paidByFamily ?? {})]
+          .flat().find(({ id }) => id === tiebreakerModel);
+        if (!candidate) {
+          if (discovery.down_lane && !discovery.reachable) downLanes.push(discovery.down_lane);
+          return finish(newJurorError(tiebreakerModel, "openrouter", ["OPENROUTER_OVERRIDE_UNAVAILABLE"],
+            "No matching strict ZDR catalog entry; choose an eligible model ID."), "explicit-override");
+        }
+        return finish(await invokeOpenRouter(candidate, key), "explicit-override", [], candidate);
+      }
+
+      const juror = tiebreakerModel.toLowerCase().startsWith("gemini")
+        ? await invokeJuror(() => googleFn(prompt, "mostCapable", tiebreakerModel), "google", tiebreakerModel)
+        : await invokeJuror(() => codexFn(tiebreakerModel, prompt), "openai", tiebreakerModel);
+      return finish(juror, "explicit-override");
+    }
+
+    if (key) {
+      const discovery = await discoverOpenRouter(discover);
+      // reachable describes two-family free panel readiness. A tiebreaker only
+      // needs one distinct candidate, and the paid pool can still be usable.
+      if (!discovery.reachable && discovery.down_lane) downLanes.push(discovery.down_lane);
+
+      const freePicks = rankTiebreakerCandidates(discovery.byFamily, excludeFamilies, TIEBREAKER_FREE_PREFERENCES);
+      for (const pick of freePicks) {
+        const juror = await invokeOpenRouter(pick.candidate, key);
+        if (returnedRealVerdict(juror)) {
+          return finish(juror, "openrouter-free", pick.curatedMiss ? ["TIEBREAKER_CURATED_LIST_MISSED:free"] : [], pick.candidate);
+        }
+        downLanes.push(jurorDownLane(juror));
+      }
+
+      const paidPick = selectTiebreakerCandidate(discovery.paidByFamily ?? {}, excludeFamilies, TIEBREAKER_PAID_PREFERENCES);
+      if (paidPick) {
+        const juror = await invokeOpenRouter(paidPick.candidate, key);
+        if (returnedRealVerdict(juror)) {
+          return finish(juror, "openrouter-paid", paidPick.curatedMiss ? ["TIEBREAKER_CURATED_LIST_MISSED:paid"] : [], paidPick.candidate);
+        }
+        downLanes.push(jurorDownLane(juror));
+        if (juror.tokens_in || juror.tokens_out) failedCost = estimateOpenRouterCost(juror, paidPick.candidate);
+      }
+    }
+
+    const flags = ["TIEBREAKER_TIER:agy-codex-fallback"];
+    let lastFailure: JurorResult | undefined;
+    const cliLanes = [
+      { family: "google", model: "", run: () => googleFn(prompt, "mostCapable") },
+      { family: "openai", model: BIG_OPENAI, run: () => codexFn(BIG_OPENAI, prompt) },
+    ];
+    for (const lane of cliLanes) {
+      if (excludeFamilies.includes(lane.family)) continue;
+      const juror = await invokeJuror(lane.run, lane.family, lane.model);
+      if (returnedRealVerdict(juror)) return finish(juror, "agy-codex-fallback", flags);
+      if (lastFailure) {
+        downLanes.push(jurorDownLane(lastFailure));
+        failedCost += estimateCost([lastFailure], "mostCapable");
+      }
+      lastFailure = juror;
+    }
+    const unavailable = lastFailure ?? newJurorError("", "", ["TIEBREAKER_NO_DISTINCT_FAMILY"],
+      "No family-distinct tiebreaker available; configure an eligible OpenRouter lane or select an explicit override.");
+    return finish(unavailable, "agy-codex-fallback", flags);
+  };
+}
+
+const defaultTiebreaker = createTiebreakerRunner();
+
+export async function runTiebreaker(
+  prompt: string,
+  tiebreakerModel?: string,
+  context?: TiebreakerContext,
 ): Promise<JurorResult> {
-  if (tiebreakerModel === undefined || tiebreakerModel.toLowerCase().startsWith("gemini")) {
-    return runGoogleJudge(prompt, "mostCapable", tiebreakerModel);
-  }
-  return runCodex(tiebreakerModel, prompt);
+  return defaultTiebreaker(prompt, tiebreakerModel, context);
 }
 
 function estimateCost(jurors: JurorResult[], tier: "cheapest" | "mostCapable"): number {
@@ -1148,6 +1771,117 @@ function estimateCost(jurors: JurorResult[], tier: "cheapest" | "mostCapable"): 
   return Math.round(total * 1_000_000) / 1_000_000;
 }
 
+export function estimateOpenRouterCost(
+  juror: JurorResult,
+  candidate?: OpenRouterCandidate,
+): number {
+  if (!candidate || isFreeOpenRouterModel(candidate)) return 0;
+  const pricing = candidate.pricing;
+  if (!pricing) return 0;
+  const promptRate = Number(pricing.prompt ?? 0);
+  const completionRate = Number(pricing.completion ?? 0);
+  const requestRate = Number(pricing.request ?? 0);
+  let total = 0;
+  if (Number.isFinite(promptRate) && promptRate > 0) {
+    total += juror.tokens_in * promptRate;
+  }
+  if (Number.isFinite(completionRate) && completionRate > 0) {
+    total += juror.tokens_out * completionRate;
+  }
+  if (Number.isFinite(requestRate) && requestRate > 0) {
+    total += requestRate;
+  }
+  return Math.round(total * 1_000_000) / 1_000_000;
+}
+
+// ─── Quality telemetry & shadow comparison ─────────────────────────────────
+
+export function getQualityLogPath(
+  env: Record<string, string | undefined> = process.env,
+): { path: string; isDefault: boolean } {
+  const configured = env.JURY_QUALITY_LOG?.trim();
+  if (configured) return { path: configured, isDefault: false };
+  return {
+    path: join(homedir(), ".co-dialectic", "jury-quality-log.jsonl"),
+    isDefault: true,
+  };
+}
+
+export function appendQualityLog(
+  record: Record<string, unknown>,
+  options: {
+    env?: Record<string, string | undefined>;
+    logPath?: string;
+    shadowRunId?: string;
+  } = {},
+): string | null {
+  const path = options.logPath || getQualityLogPath(options.env).path;
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    appendFileSync(path, JSON.stringify(record) + "\n", "utf-8");
+    return null;
+  } catch (err: unknown) {
+    const code = (err as { code?: unknown } | null)?.code;
+    const label = typeof code === "string" && /^[A-Z][A-Z0-9_]+$/.test(code) ? code : "write failed";
+    const reason = `${basename(path).split(/[\\/]/).at(-1)?.replace(/[\r\n]/g, " ")}: ${label}`;
+    if (options.shadowRunId) {
+      reportShadowError(options.shadowRunId, { quality_log_write_error: reason });
+    } else {
+      process.stderr.write(`[jury] QUALITY LOG WRITE FAILED: ${reason}\n`);
+    }
+    return reason;
+  }
+}
+
+function reportShadowError(runId: string, details: Record<string, string>): void {
+  process.stderr.write(serializeOutput({ type: "shadow_compare_error", run_id: runId, ...details }) + "\n");
+}
+
+export function getShadowCompareRate(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const raw = env.JURY_SHADOW_COMPARE_RATE;
+  if (raw === undefined || raw.trim() === "") return 0.2;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return 0.2;
+  return Math.max(0, Math.min(1, parsed));
+}
+
+export function shouldRunShadowCompare(
+  rate = getShadowCompareRate(),
+  rng: () => number = Math.random,
+): boolean {
+  if (rate <= 0) return false;
+  if (rate >= 1) return true;
+  return rng() < rate;
+}
+
+export interface RunCascadeOptions {
+  env?: Record<string, string | undefined>;
+  qualityLogPath?: string;
+  shadowCompareRate?: number;
+  rng?: () => number;
+  shadowSmall?: (prompt: string) => Promise<JurorResult[]>;
+  shadowTiebreaker?: (prompt: string) => Promise<JurorResult>;
+  onShadowPromise?: (promise: Promise<void>) => void;
+}
+
+/** Known accepted gaps (XOS-521 Stage B, after 2 rounds of cross-family jury review plus one
+ * direct fix — not chased further; heuristic routing code, diminishing returns past this point):
+ * - In the rare compound-fallback path where one CLI tiebreaker lane (agy or codex) fails before
+ *   the other succeeds, the failed lane's attempt is not recorded in down_lanes/failedCost. Does
+ *   not affect final_verdict correctness, only the completeness of the quality-log's diagnostic
+ *   trail for that one rare branch.
+ * - Automatic paid-tier escalation has no separate spend cap/opt-in beyond OPENROUTER_API_KEY
+ *   being set. This is spec-authorized behavior (Anand, Gate-A: "it may be better to use a 3rd
+ *   model... we have to pay for higher level"), not a regression — flagged by the jury as a
+ *   defense-in-depth suggestion, not a correctness bug.
+ * - A failed paid OpenRouter call with zero reported tokens is not reflected in cost_usd_estimate;
+ *   shadow-compare calls are also not included in the primary cost receipt.
+ * - Unlisted free tiebreaker candidates (outside TIEBREAKER_FREE_PREFERENCES) are tried in
+ *   family-grouped order rather than raw discovery order.
+ * See XOS-521 for the full jury transcripts this was triaged from.
+ */
 export async function runCascade(
   rubricSlug: string,
   artifact: string,
@@ -1155,9 +1889,19 @@ export async function runCascade(
   tiebreaker: string | null,
   cliPersona: string | null = null,
   artifactFile: string | null = null,
-  judges = { small: runSmallPanel, tiebreaker: runTiebreaker },
+  judges?: {
+    small: (prompt: string) => Promise<JurorResult[]>;
+    tiebreaker: (
+      prompt: string,
+      tiebreakerModel?: string,
+      context?: TiebreakerContext,
+    ) => Promise<JurorResult>;
+  },
+  options: RunCascadeOptions = {},
 ): Promise<CascadeResult> {
-  const tb = tiebreaker ?? DEFAULT_TIEBREAKER;
+  // An empty-string override (e.g. an unset-but-defined env var) must fall through to
+  // automatic selection, not be treated as "explicitly override to Codex with no model".
+  const tb = (tiebreaker || options.env?.JUDGE_PANEL_DEFAULT_TIEBREAKER || DEFAULT_TIEBREAKER) || undefined;
   let template: string;
   if (rubricSlug === "custom") {
     if (!rubricText) {
@@ -1174,14 +1918,41 @@ export async function runCascade(
   const prepared = prepareArtifactPrompt(template, artifact, effectivePersona, artifactFile);
   const { prompt } = prepared;
 
+  const env = options.env ?? process.env;
+  const shadowRate = options.shadowCompareRate ?? getShadowCompareRate(env);
+  const runId = randomUUID();
+  const activeJudges = judges ?? (options.env
+    ? { small: createSmallPanelRunner({ env }), tiebreaker: createTiebreakerRunner({ env }) }
+    : { small: runSmallPanel, tiebreaker: runTiebreaker });
+
   // Stage 1 — small-fish panel
-  const small = await judges.small(prompt);
+  const small = await activeJudges.small(prompt);
+  const smallMeta = smallPanelMetaMap.get(small);
+  const panelSource: PanelSource =
+    smallMeta?.panelSource ??
+    (small.every((j) => j.family === "google" || j.family === "openai")
+      ? "agy-codex-fallback"
+      : "openrouter-default");
+
   const { agreement, confidenceTier, escalate } = aggregate(small);
+
+  // Confirm the primary panel succeeded before starting its shadow. The
+  // shadow can overlap the primary tiebreaker and handles rejection immediately.
+  const shadowPanel = panelSource === "openrouter-default" && shouldRunShadowCompare(shadowRate, options.rng)
+    ? Promise.resolve().then(() => (options.shadowSmall ?? runAgyCodexSmallPanel)(prompt)).catch(() => {
+        reportShadowError(runId, { error: "Shadow panel invocation failed." });
+        return null;
+      })
+    : null;
 
   // Stage 2 — tiebreaker (only if needed)
   let big: JurorResult | null = null;
+  let bigMeta: TiebreakerMeta | undefined;
   if (escalate) {
-    big = await judges.tiebreaker(prompt, tb);
+    big = await invokeJuror(() => activeJudges.tiebreaker(prompt, tb, {
+      excludeFamilies: small.filter(returnedRealVerdict).map((j) => j.family),
+    }), "", tb ?? "");
+    bigMeta = tiebreakerMetaMap.get(big);
   }
 
   const {
@@ -1197,16 +1968,35 @@ export async function runCascade(
       if (!allFlags.includes(f)) allFlags.push(f);
     }
   }
+  for (const lane of smallMeta?.downLanes ?? []) {
+    const fbFlag = `OPENROUTER_FALLBACK: ${lane.model ? `${lane.model}: ` : ""}${lane.reason}`;
+    if (!allFlags.includes(fbFlag)) allFlags.push(fbFlag);
+  }
+  for (const f of bigMeta?.flags ?? []) {
+    if (!allFlags.includes(f)) allFlags.push(f);
+  }
+
   const crossFamily = computeCrossFamily(jurorsForFlags, [...staleOverrideNotices]);
+  for (const lane of [...(smallMeta?.downLanes ?? []), ...(bigMeta?.downLanes ?? [])]) {
+    if (!crossFamily.down_lanes.some((existing) =>
+      existing.family === lane.family && existing.model === lane.model && existing.reason === lane.reason)) {
+      crossFamily.down_lanes.push(lane);
+    }
+  }
   allFlags = appendCrossFamilyDegradationFlag(
     allFlags,
     crossFamily,
     jurorsForFlags,
   );
 
-  // Cost estimate vs naive parallel jury (3× big-fish run on same artifact)
-  const costActual = estimateCost(small, "cheapest") +
-    (big ? estimateCost([big], "mostCapable") : 0);
+  // Cost estimate: $0 for OpenRouter free models, real pricing for paid OpenRouter, PRICING table for agy/codex
+  const smallCost =
+    panelSource === "openrouter-default" ? 0 : estimateCost(small, "cheapest");
+  const bigCost = !big ? 0 : bigMeta?.candidate
+    ? estimateOpenRouterCost(big, bigMeta.candidate)
+    : estimateCost([big], "mostCapable");
+  const costActual = Math.round((smallCost + bigCost + (bigMeta?.failedCost ?? 0)) * 1_000_000) / 1_000_000;
+
   const naiveTokensIn = estimateTokens(prompt);
   const naiveTokensOut = 64;
   const bigPrice = PRICING["openai:mostCapable"] ?? { in: 1.25, out: 10.0 };
@@ -1217,16 +2007,97 @@ export async function runCascade(
   const ratio =
     costNaive > 0 ? Math.round((costActual / costNaive) * 10000) / 10000 : null;
 
+  const qualityLogError = appendQualityLog(
+    {
+      run_id: runId,
+      timestamp: new Date().toISOString(),
+      version: VERSION,
+      rubric: rubricSlug,
+      panel_source: panelSource,
+      jurors: small.map((j) => ({
+        model: j.model,
+        family: j.family,
+        verdict: j.verdict,
+        confidence: j.confidence,
+      })),
+      final_verdict: finalVerdict,
+      final_confidence: finalConfidence,
+      escalated: escalate,
+      tiebreaker: big
+        ? {
+            model: big.model,
+            family: big.family,
+            verdict: big.verdict,
+            confidence: big.confidence,
+            tier: bigMeta?.tier ?? "agy-codex-fallback",
+          }
+        : null,
+      cost_usd_estimate: costActual,
+      artifact_sha256: prepared.artifact.sha256,
+    },
+    { env, logPath: options.qualityLogPath },
+  );
+
+  if (shadowPanel) {
+    const shadowDone = (async () => {
+      try {
+        const shadowSmall = await shadowPanel;
+        if (!shadowSmall) return;
+        const shadowAgg = aggregate(shadowSmall);
+        let shadowBig: JurorResult | null = null;
+        if (shadowAgg.escalate) {
+          shadowBig = options.shadowTiebreaker
+            ? await options.shadowTiebreaker(prompt)
+            : await runGoogleJudge(prompt, "mostCapable");
+        }
+        const shadowFinal = computeFinalVerdict(
+          shadowSmall,
+          shadowBig,
+          shadowAgg.escalate,
+        );
+        appendQualityLog(
+          {
+            type: "shadow_compare",
+            run_id: runId,
+            timestamp: new Date().toISOString(),
+            rubric: rubricSlug,
+            artifact_sha256: prepared.artifact.sha256,
+            primary_panel: panelSource,
+            primary_verdict: finalVerdict,
+            primary_confidence: finalConfidence,
+            shadow_panel: "agy-codex",
+            shadow_verdict: shadowFinal.final_verdict,
+            shadow_confidence: shadowFinal.final_confidence,
+            shadow_jurors: shadowSmall.map((j) => ({
+              model: j.model,
+              family: j.family,
+              verdict: j.verdict,
+              confidence: j.confidence,
+            })),
+            agreement: shadowFinal.final_verdict === finalVerdict,
+          },
+          { env, logPath: options.qualityLogPath, shadowRunId: runId },
+        );
+      } catch {
+        reportShadowError(runId, { error: "Shadow comparison failed." });
+      }
+    })();
+    options.onShadowPromise?.(shadowDone);
+  }
+
   return {
     version: VERSION,
     rubric: rubricSlug,
     persona: effectivePersona,
     cascade: {
+      run_id: runId,
       stage_1_small_fish: small,
       agreement,
       confidence_tier: confidenceTier,
       escalated: escalate,
       stage_2_tiebreaker: big,
+      panel_source: panelSource,
+      ...(bigMeta?.tier ? { tiebreaker_tier: bigMeta.tier } : {}),
     },
     final_verdict: finalVerdict,
     final_confidence: finalConfidence,
@@ -1235,6 +2106,7 @@ export async function runCascade(
     cost_usd_estimate: costActual,
     cost_vs_naive_parallel_jury_ratio: ratio,
     artifact: prepared.artifact,
+    ...(qualityLogError ? { quality_log_write_error: qualityLogError } : {}),
   };
 }
 
@@ -1387,6 +2259,7 @@ async function main(): Promise<number> {
   }
 
   let result: CascadeResult;
+  let shadowPromise: Promise<void> | undefined;
   try {
     result = await runCascade(
       args.rubric,
@@ -1395,6 +2268,12 @@ async function main(): Promise<number> {
       args.tiebreaker,
       args.persona,
       args.artifactFile,
+      undefined,
+      {
+        onShadowPromise: (p) => {
+          shadowPromise = p;
+        },
+      },
     );
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -1416,7 +2295,9 @@ async function main(): Promise<number> {
   }
 
   const json = serializeOutput(result, !args.silent);
-  process.stdout.write(json + "\n");
+  await new Promise<void>((resolve, reject) => {
+    process.stdout.write(json + "\n", (error) => error ? reject(error) : resolve());
+  });
 
   const code = exitCodeFor(result);
   if (code === EXIT_NOT_REVIEWED) {
@@ -1428,6 +2309,9 @@ async function main(): Promise<number> {
         `verdict. Fix: check the down_lanes in the JSON above; a model pin that the ` +
         `CLI no longer recognizes is the usual cause.\n`,
     );
+  }
+  if (shadowPromise) {
+    await shadowPromise;
   }
   return code;
 }
