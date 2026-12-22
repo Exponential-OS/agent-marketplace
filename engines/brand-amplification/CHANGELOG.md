@@ -1,6 +1,21 @@
 <!-- product-vs-solution: example -->
 # Changelog
 
+## [0.68.0] - 2026-12-22 - background-loop: three auto-starting loops, live executors, reply feeder, daily launchd
+
+Adds to the block below: live like/support, reply, fresh-state, invite and credits executors with capability-aware
+routing (`scripts/loops/live.ts`); Loop 2 drafter + 2-family jury + exact-text owner approval (`scripts/loops/drafter.ts`);
+`scripts/install-launchd.ts` for a daily LaunchAgent. Real subprocess runners are blocked under `NODE_ENV=test`. Live writes
+remain opt-in via `BAE_LOOP_LIVE=1`; the installed job is dry-run until the owner confirms.
+
+### background-loop: THREE separate auto-starting loops (first cut)
+
+New skill `background-loop` with three distinct loops (own steps, cadence, lock, state, receipts, failure metrics, outputs under `brand-amplification/loop/<name>/`), all auto-started from the SessionStart hook:
+1. `metrics-learning`: collect + enhance post metrics on 7 surfaces, learn what works / not, write back to `signals/performance-history.jsonl` and `performance-learnings.json`.
+2. `comments`: like/support comments and reply to every comment under jury (>=2 families) + exact-text owner approval; LinkedIn real mentions; dedup; unapproved drafts kept as pending-owner-decision and re-raised.
+3. `company-invites`: discover EVERY administered LinkedIn company page at runtime, merge into `linkedin-company-invites.json`, spend only each page's fresh free credits, never paid.
+Loops 2 and 3 are dry-run unless `BAE_LOOP_LIVE=1`; the live executors are deliberately unwired until the owner approves. Not yet version-bumped, vendored or installed.
+
 ## [0.67.0] — 2026-12-14 — XOS-519: the image gate no longer blocks a conforming nugget card
 
 `image-brand-completeness-gate` hard-required `thewhyman.com` on every image. The

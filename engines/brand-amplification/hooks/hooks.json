@@ -1,6 +1,16 @@
 {
   "description": "Social Distribution plugin hooks — Draft Handoff Gate evidence check (XOS-249), LinkedIn MCP routing hint, campaign tracker post-publish.",
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"${CLAUDE_PLUGIN_ROOT}/scripts/background-loop.ts\" --autostart"
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "mcp__composio__LINKEDIN_CREATE_LINKED_IN_POST|mcp__composio__LINKEDIN_CREATE_ARTICLE_OR_URL_SHARE|mcp__composio__REDDIT_CREATE_REDDIT_POST",
