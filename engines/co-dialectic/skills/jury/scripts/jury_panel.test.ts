@@ -1,4 +1,5 @@
 process.env.JURY_OPENROUTER_RETRY_DELAY_MS = "1"; // keep 429-retry tests fast
+process.env.JURY_ROUTER_ORDER = "none"; // hermetic: tests must never reach the real router lanes configured on this machine
 import { describe, expect, test, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1180,6 +1181,31 @@ describe("XOS-521 Stage B: OpenRouter default cascade", () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  test("a CLI lane the detector reports down is skipped, not spawned, and the failure names why", async () => {
+    let codexCalls = 0;
+    let googleCalls = 0;
+    const tiebreaker = createTiebreakerRunner({
+      key: "",
+      runGoogleFn: async () => { googleCalls++; return juror("google", "gemini-pro", "pass"); },
+      runCodexFn: async () => { codexCalls++; return juror("openai", "gpt", "pass"); },
+      cliReachable: async (family) => family === "openai"
+        ? { reachable: false, reason: "Not logged in. Run `codex login`" }
+        : { reachable: true },
+    });
+    // google already judged stage 1; codex is down: no lane may run, and the reason is reported.
+    const res = await tiebreaker("review", undefined, { excludeFamilies: ["google"] });
+    expect(codexCalls).toBe(0);
+    expect(googleCalls).toBe(0);
+    expect(res.verdict).toBe("error");
+    expect(res.error ?? "").toContain("openai: Not logged in");
+    expect(res.error ?? "").toContain("google");
+    // With nothing excluded, the live lane still runs ahead of the down one.
+    const live = await tiebreaker("review");
+    expect(live.verdict).toBe("pass");
+    expect(live.family).toBe("google");
+    expect(codexCalls).toBe(0);
   });
 
   test("AC9: Preference-list selection favors latency-first curated order over context window or discovery order", () => {
