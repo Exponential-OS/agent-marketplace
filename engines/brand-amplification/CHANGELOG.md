@@ -1,6 +1,13 @@
 <!-- product-vs-solution: example -->
 # Changelog
 
+## [0.68.1] - 2026-12-23 - live Loop 3: LigoSocial may discover administered company pages
+
+Fixes the live capability table in scripts/loops/live.ts: CAPABILITY.ligosocial.discover_pages was false, so a LIVE
+Loop 3 skipped LigoSocial for page discovery even though the 2026-12-22 dry-run discovered all 3 administered pages via
+that route (LigoSocial ligo_list_profiles lists the company pages the user manages). credits and invite for LigoSocial
+stay false (no LigoSocial tool for invite credits or invite-to-follow). Regression test added.
+
 ## [0.68.0] - 2026-12-22 - background-loop: three auto-starting loops, live executors, reply feeder, daily launchd
 
 Adds to the block below: live like/support, reply, fresh-state, invite and credits executors with capability-aware
