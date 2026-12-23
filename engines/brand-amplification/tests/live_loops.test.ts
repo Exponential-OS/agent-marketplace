@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { loopPaths, readJsonl } from "../scripts/loops/core";
 import * as C from "../scripts/loops/comments";
 import * as I from "../scripts/loops/company-invites";
-import { liveCommentExecutor, liveInviteExecutor, CAPABILITY, type Runner } from "../scripts/loops/live";
+import { liveCommentExecutor, liveInviteExecutor, CAPABILITY, discoverCapable, type Runner } from "../scripts/loops/live";
 import { makeDrafter, approve, runJury } from "../scripts/loops/drafter";
 
 const ws = () => { const w = mkdtempSync(join(tmpdir(), "bae-live-")); mkdirSync(join(w, "brand-amplification"), { recursive: true }); return w; };
@@ -109,6 +109,40 @@ describe("drafter + jury + approval", () => {
   test("mention gate: unresolved @[Name] stays blocked even when approved", () => {
     const d: C.Draft = { surface: "linkedin", comment_id: "a", text: "hi @[Ann]", jury: { verdict: "pass", families: ["a", "b"] }, owner_approved: true, approved_text_sha: C.sha("hi @[Ann]") };
     expect(C.replyGate(cm("a"), d, false).action).toBe("block");
+  });
+});
+
+describe("loop 3 live discovery capability (0.68.1)", () => {
+  test("ligosocial can discover pages; its credits/invite stay off; linkedin-community stays off", () => {
+    expect(CAPABILITY.ligosocial.discover_pages).toBe(true);
+    expect(discoverCapable("ligosocial")).toBe(true);
+    expect(CAPABILITY.ligosocial.credits).toBe(false);
+    expect(CAPABILITY.ligosocial.invite).toBe(false);
+    expect(discoverCapable("linkedin-community")).toBe(false);
+  });
+  test("live Loop 3 tries ligosocial discovery after composio returns no pages", async () => {
+    const w = ws(); mkdirSync(join(w, "network", "people"), { recursive: true });
+    const routes: string[] = [];
+    const runner: Runner = async (prompt, t) => {
+      if (prompt.includes("list EVERY")) {
+        routes.push(t.includes("composio") ? "composio" : t.includes("ligosocial") ? "ligosocial" : t.includes("linkedin-community") ? "linkedin-community" : "browser");
+        if (t.includes("composio")) return { ok: true, pages: [], paid: false };
+        return { ok: true, pages: [{ company_id: "9", name: "Pg", credits_remaining: 0 }], paid: false };
+      }
+      return { ok: true, credits_remaining: 0 };
+    };
+    const orig = liveInviteExecutor;
+    const p = loopPaths(w, "company-invites");
+    const ex = orig({ p, runId: "r", now: T0, runner });
+    // Drive the same route selection the live loop uses: ROUTE_ORDER filtered by discoverCapable.
+    const { ROUTE_ORDER } = await import("../scripts/loops/core");
+    let found: unknown[] = [];
+    for (const route of ROUTE_ORDER.filter(discoverCapable)) {
+      const r = await ex.discover(route);
+      if (Array.isArray(r.pages) && r.pages.length) { found = r.pages; break; }
+    }
+    expect(found).toHaveLength(1);
+    expect(routes).toEqual(["composio", "ligosocial"]);
   });
 });
 

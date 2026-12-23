@@ -17,7 +17,10 @@ export type Runner = (prompt: string, allowedTools: string) => Promise<Record<st
 export const CAPABILITY: Record<Route, Record<Action, boolean>> = {
   composio: { like: true, reply: true, comment_state: true, discover_pages: true, credits: true, invite: true },
   "linkedin-community": { like: false, reply: false, comment_state: false, discover_pages: false, credits: false, invite: false },
-  ligosocial: { like: true, reply: true, comment_state: true, discover_pages: false, credits: false, invite: false },
+  // 0.68.1: LigoSocial CAN list the company pages the operator manages (ligo_list_profiles); the 2026-12-22 dry-run
+  // Loop 3 discovered all 3 administered pages via this route. credits/invite stay false: no LigoSocial tool reads
+  // invite credits or sends invite-to-follow.
+  ligosocial: { like: true, reply: true, comment_state: true, discover_pages: true, credits: false, invite: false },
   browser: { like: true, reply: true, comment_state: true, discover_pages: true, credits: true, invite: true },
 };
 
