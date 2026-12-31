@@ -73,7 +73,8 @@ describe("loop 1: metrics & learning", () => {
   test("collector returning a write action is rejected, nothing lands", async () => {
     const w = ws(); await M.run(w, { collector: async () => ({ records: [{ action: "like", post_url: "u", metrics: {} }] }), now: T0 });
     expect(existsSync(join(loopPaths(w, M.NAME).out, "post-stats.jsonl"))).toBe(false);
-    expect(jl(join(loopPaths(w, M.NAME).out, "failure-metrics.jsonl")).every((m) => m.root_cause_category === "forbidden_action")).toBe(true);
+    expect(jl(join(loopPaths(w, M.NAME).out, "failure-metrics.jsonl")).every((m) =>
+      (m.route === "linkedin-community" && m.step !== "stats:linkedin") ? m.root_cause_category === "tool_unavailable" : m.root_cause_category === "forbidden_action")).toBe(true);
   });
 });
 

@@ -12,7 +12,9 @@
 // LIVE actions (like / reply) run only when BAE_LOOP_LIVE=1; otherwise the dry-run executor records the plan and does nothing.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { liveCommentExecutor } from "./live";
+import { liveCommentExecutor, ROUTE_TOOLS } from "./live";
+import { assertRouteSupportsSurface, assertSurface, provenanceInstruction } from "./provenance";
+
 import { SURFACES, HaltError, assertNonEmpty, skippedStep, acquireLock, appendJsonl, fail, files, headlessJson, isDue, isLive, loopPaths, markDone, readJsonl, recordFailure, recordReceipt, releaseLock, rejectWriteActions, tryRoutes, writeAtomic, type LoopPaths, type Route } from "./core";
 
 export const NAME = "comments";
@@ -73,7 +75,7 @@ export function validateComments(records: unknown): Comment[] {
   for (const r of rs) if (typeof r.comment_id !== "string" || typeof r.post_url !== "string" || typeof r.replied !== "boolean") throw fail("comment record needs comment_id, post_url, replied", "schema");
   return rs as Comment[];
 }
-const defaultCollector: NonNullable<Deps["collector"]> = async (surface, route, runId) => headlessJson(`You are the BAE comments collector (READ-ONLY). Route: ${route}. List comments on the operator's old and recent posts on ${surface}, whether the operator already replied, and whether the operator already liked/supported the comment. NEVER post, reply, comment, like, DM, invite or publish. Output ONLY JSON {"records":[{"comment_id":"","post_url":"","author_handle":"","text":"","comment_ts":"","replied":false,"is_own":false,"liked":false,"hostile":false}]}. run_id=${runId}`) as Promise<{ records: Record<string, unknown>[] }>;
+export const defaultCollector: NonNullable<Deps["collector"]> = async (surface, route, runId) => { assertRouteSupportsSurface(surface, route); const raw = await headlessJson(`You are the BAE comments collector (READ-ONLY). Route: ${route}. List comments on the operator's old and recent posts on ${surface}, whether the operator already replied, and whether the operator already liked/supported the comment. ${provenanceInstruction(surface)} NEVER post, reply, comment, like, DM, invite or publish. Output ONLY JSON {"source_surface":"","records":[{"comment_id":"","post_url":"","author_handle":"","text":"","comment_ts":"","replied":false,"is_own":false,"liked":false,"hostile":false}]}. run_id=${runId}`, route === "linkedin-community" ? ROUTE_TOOLS[route] : ROUTE_TOOLS[route] + ",WebSearch"); if (Array.isArray(raw.records) && raw.records.length) assertSurface(raw.records as Record<string, unknown>[], surface, raw as Record<string, unknown>); return raw as { records: Record<string, unknown>[] }; };
 
 export function anyDue(p: LoopPaths, now: Date) { return stepsFor().some((s) => isDue(p, s.id, STEP_EVERY_HOURS, now)); }
 
@@ -108,8 +110,9 @@ export async function run(workspace: string, deps: Deps = {}, stateDir?: string)
     // PHASE 1: collect (read-only), with receipt.
     for (const s of stepsFor().filter((x) => isDue(p, x.id, STEP_EVERY_HOURS, now))) {
       const got = await tryRoutes(p, runId, s.id, `comment collection on ${s.surface}`, now, async (route) => {
-        const raw = await collector(s.surface, route, runId); assertNonEmpty(raw as Record<string, unknown>, "records", `${route} comments collector`);
-        const recs = validateComments(raw.records).map((r) => ({ ...r, surface: s.surface, run_id: runId, route, collected_at: now.toISOString() }));
+        assertRouteSupportsSurface(s.surface, route); const raw = await collector(s.surface, route, runId); assertNonEmpty(raw as Record<string, unknown>, "records", `${route} comments collector`);
+        const checked = validateComments(raw.records); assertSurface(checked as unknown as Record<string, unknown>[], s.surface);
+        const recs = checked.map((r) => ({ ...r, surface: s.surface, run_id: runId, route, collected_at: now.toISOString() }));
         const before = readJsonl(seenLog).filter((r) => r.run_id === runId && r.surface === s.surface).length;
         appendJsonl(seenLog, recs);
         const landed = readJsonl(seenLog).filter((r) => r.run_id === runId && r.surface === s.surface).length - before;

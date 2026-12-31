@@ -7,6 +7,8 @@
 import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { ROUTE_TOOLS } from "./live";
+import { assertRouteSupportsSurface, assertSurface, provenanceInstruction } from "./provenance";
+
 import { SURFACES, HaltError, assertNonEmpty, skippedStep, acquireLock, appendJsonl, files, headlessJson, isDue, loopPaths, markDone, readJsonl, recordFailure, recordReceipt, releaseLock, rejectWriteActions, tryRoutes, writeAtomic, fail, type LoopPaths, type Route } from "./core";
 
 export const NAME = "metrics-learning";
@@ -38,7 +40,7 @@ const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.l
 /** Learn: per surface, per dimension value, compare mean score to the surface mean. >=1.25x working, <=0.75x not_working. Min 3 samples. */
 export function learn(rows: Record<string, unknown>[], minSamples = 3) {
   const latest = new Map<string, Record<string, unknown>>(); // newest collected row per post wins
-  for (const r of rows) latest.set(`${r.surface}:${r.post_url}`, r);
+  for (const r of rows) latest.set(`${r.surface}:${r.post_url || `hook=${r.hook ?? ""}|${r.posted_at ?? ""}`}`, r);
   const bySurface = new Map<string, Record<string, unknown>[]>();
   for (const r of latest.values()) bySurface.set(String(r.surface), [...(bySurface.get(String(r.surface)) ?? []), r]);
   const out: Record<string, unknown> = {};
@@ -66,7 +68,7 @@ export interface Deps { collector?: Collector; now?: Date }
 const ROUTE_HINT: Partial<Record<Route, string>> = {
   "linkedin-community": "For linkedin use get_person_profile with linkedin_username=thewhyman and sections=posts; each post shows its impressions, reactions, comments and reposts.",
 };
-const defaultCollector: Collector = async (surface, route, runId) => headlessJson(`You are the BAE metrics collector (READ-ONLY). Route: ${route}. ${ROUTE_HINT[route] ?? ""} Collect post statistics for the operator's recent and old posts on ${surface}. NEVER post, reply, comment, like, DM, invite or publish. If you cannot read real numbers, output {"records":[],"error":"<why>"} and do not invent any. Output ONLY JSON {"records":[{"post_url":"","metrics":{"impressions":0,"likes":0,"comments":0,"shares":0},"format":"","pillar":"","hook":"","topic":"","posted_at":""}]}. run_id=${runId}`, ROUTE_TOOLS[route]) as Promise<{ records: Record<string, unknown>[] }>;
+export const defaultCollector: Collector = async (surface, route, runId) => { assertRouteSupportsSurface(surface, route); const raw = await headlessJson(`You are the BAE metrics collector (READ-ONLY). Route: ${route}. ${ROUTE_HINT[route] ?? ""} Collect post statistics for the operator's recent and old posts on ${surface}. ${provenanceInstruction(surface)}  NEVER post, reply, comment, like, DM, invite or publish. If you cannot read real numbers, output {"records":[],"error":"<why>"} and do not invent any. Output ONLY JSON {"source_surface":"","records":[{"post_url":"","metrics":{"impressions":0,"likes":0,"comments":0,"shares":0},"format":"","pillar":"","hook":"","topic":"","posted_at":""}]}. run_id=${runId}`, ROUTE_TOOLS[route]) as Record<string, unknown>; if (Array.isArray(raw.records) && raw.records.length) assertSurface(raw.records as Record<string, unknown>[], surface, raw); return raw as { records: Record<string, unknown>[] }; };
 
 export function anyDue(p: LoopPaths, now: Date) { return stepsFor().some((s) => isDue(p, s.id, STEP_EVERY_HOURS, now)); }
 
@@ -80,8 +82,9 @@ export async function run(workspace: string, deps: Deps = {}, stateDir?: string)
   try {
     for (const s of stepsFor().filter((x) => isDue(p, x.id, STEP_EVERY_HOURS, now))) {
       const got = await tryRoutes(p, runId, s.id, `stats collection on ${s.surface}`, now, async (route) => {
-        const raw = await collector(s.surface, route, runId); assertNonEmpty(raw as Record<string, unknown>, "records", `${route} stats collector`);
-        const recs = validateStats(raw.records)
+        assertRouteSupportsSurface(s.surface, route); const raw = await collector(s.surface, route, runId); assertNonEmpty(raw as Record<string, unknown>, "records", `${route} stats collector`);
+        const checked = validateStats(raw.records); assertSurface(checked, s.surface);
+        const recs = checked
           .map(enhance).map((r) => ({ ...r, surface: s.surface, run_id: runId, route, collected_at: now.toISOString() }));
         const before = readJsonl(statsLog).filter((r) => r.run_id === runId && r.surface === s.surface).length;
         appendJsonl(statsLog, recs); appendJsonl(history, recs);
