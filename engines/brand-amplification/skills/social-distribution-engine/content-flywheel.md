@@ -2,14 +2,15 @@
 status: canonical
 source: "Codified from Co-Dialectic campaign learnings (Phase 1 + Phase 2) + 2026-04-20 content sprint learnings + 2026-04-23 Part 2 (jury-beats-judge) campaign status-ledger rule + 2026-04-23 Part 2 Substack-resend-to-subscribers incident (irreversible-action invariant). Generic principles in Constitution P16."
 created: 2026-04-13
-updated: 2026-05-17
-customer-config: "$CAREER_HOME/brand-amplification/voice-strategies/content-flywheel.md"
+updated: 2026-12-28
+customer-config: "$CAREER_HOME/brand-amplification/PLAYBOOK.md"
 ---
 
 
 # Content Distribution Flywheel — Generic Strategy
 
-**Purpose:** Platform-agnostic content distribution strategy for the social-distribution-engine. Customer-specific platform topology (which platform is the hub, honey pot, spokes) lives in `$CAREER_HOME/brand-amplification/voice-strategies/content-flywheel.md`. This file is the canonical strategy reference — loaded by the skill; the customer config is the instance overlay.
+**Purpose:** Platform-agnostic content distribution strategy for the social-distribution-engine. Customer-specific platform topology (which platform is the hub, honey pot, spokes) lives in `$CAREER_HOME/brand-amplification/PLAYBOOK.md`. This file is the canonical strategy reference — loaded by the skill; the customer config is the instance overlay.
+**Precedence (2026-12-28 audit):** the ONE BAE playbook's (`PLAYBOOK.md`) dated owner rules (canonical home, cadence, golden hours, image format, first-comment timing, WhatsApp, jury) OVERRIDE any generic statement below. Where a generic section names Substack as the Honey Pot, read "the instance's Honey Pot": for Anand that is thewhyman.com, with Substack a distribution channel. Do not restate his standing rules here; they live in ONE place, the instance config.
 **Used by:** Any agent executing marketing campaigns, social posts, or content distribution. **Before drafting any content campaign, load this file AND the customer config.**
 
 ---
@@ -96,7 +97,7 @@ The strategy signals replacing volume or velocity-as-goal:
 2. **Audience specificity** — the post is written for a named segment, such as a company's hiring managers or a warm-contact cohort, not broadcast to everyone.
 3. **Engagement quality over velocity** — a substantive reply or DM from a target person is worth more than 100 likes from strangers. Likes are vanity; DMs and meaningful comments from the target audience are signal. Track `engagement quality ratio = DMs / likes`.
 
-**Fewer, sharper cadence:** quality-gated posting beats volume. A post that does not clear the campaign-engine Relevance Gate is not published; sharpen the audience, topic, or response intent first.
+**Quality gate, not a volume cap:** a post that does not clear the campaign-engine Relevance Gate is sharpened (audience, topic, response intent), not skipped. The slot still fills: Anand's standing cadence (2026-12-28) is at least 5 LinkedIn posts a week, Monday to Saturday, never Sunday. "Posting fewer" is not a license to drop below it.
 
 **Velocity qualifier:** velocity still helps within the right audience; it is one input to distribution, not the objective.
 
@@ -186,7 +187,7 @@ Three reasons, all load-bearing:
 
 **Customer platform configuration (derived from above criteria — re-evaluate quarterly or when ICP or platform changes):**
 
-Read the customer's current platform assignments from `$CAREER_HOME/brand-amplification/voice-strategies/content-flywheel.md`. That file declares:
+Read the customer's current platform assignments from `$CAREER_HOME/brand-amplification/PLAYBOOK.md`. That file declares:
 - Which platform is the Honey Pot (owned, email-backed)
 - Which platform is the Article SEO Hub (Google-indexed long-form)
 - Which platform is the Post Hub (campaign juice hub)
@@ -413,7 +414,7 @@ Both payoffs compound. Neither is optional. A strategy optimizing ONLY for seeds
 
 ### The Grove, Its Rows, and Gardeners (owned channel — direct-to-inbox, owned land)
 
-**What it is:** The Grove is the customer's owned newsletter/subscription channel — one publication, one email list, owned land. It has Rows (Sections or Tags), each growing a different tree type for a different audience segment. The customer's specific Grove URL, platform, and Row names are declared in `$CAREER_HOME/brand-amplification/voice-strategies/content-flywheel.md`.
+**What it is:** The Grove is the customer's owned newsletter/subscription channel — one publication, one email list, owned land. It has Rows (Sections or Tags), each growing a different tree type for a different audience segment. The customer's specific Grove URL, platform, and Row names are declared in `$CAREER_HOME/brand-amplification/PLAYBOOK.md`.
 
 **Why The Grove is fundamentally different from every other distribution surface:**
 
@@ -788,7 +789,7 @@ After each new post, go back and comment on ALL previous hub/spoke posts:
 
 Campaign-specific URLs (hub post, article, thread, owned-channel post) belong in the **campaign-master doc** for that campaign, NOT in this flywheel. This file is a canonical strategy reference — hardcoding specific URLs makes it stale on every new campaign.
 
-**Persistent handles (not campaign-specific):** declared in the customer's instance config (`$CAREER_HOME/brand-amplification/voice-strategies/content-flywheel.md`) and `$CAREER_HOME/identity/handles.md`. Read from there at campaign time.
+**Persistent handles (not campaign-specific):** declared in the customer's instance config (`$CAREER_HOME/brand-amplification/PLAYBOOK.md`) and `$CAREER_HOME/identity/handles.md`. Read from there at campaign time.
 
 **To find campaign-specific URLs:** `grep -rl "type: campaign-status-ledger" $CAMPAIGN_HOME` — the campaign-master doc has the live status ledger with every spoke's URL, updated at publish time.
 
@@ -835,7 +836,7 @@ Template — fill in handles from the customer's handles.md:
 | Email list / newsletter | — | | | | | | |
 | Slack communities (named) | — | | | | | | |
 | Discord communities (named) | — | | | | | | |
-| WhatsApp status / groups | — | | | | | | |
+| WhatsApp status / groups | — (only for the most important, high-value posts: every fitting group, at most about twice a week per group, exact text approved per send) | | | | | | |
 | GitHub release notes (if code-adjacent) | (from handles.md) | | | | | | |
 | Podcast cross-mention (if relevant) | — | | | | | | |
 
@@ -944,7 +945,7 @@ Never maintain a static list of handles. Relevant authors change per topic, per 
 
 **Handle verification rule:** Always confirm the handle resolves to the right person on that platform before including in a post. Handles change. People create impersonators. One wrong tag wastes the notification pull entirely.
 
-**Accumulate discovered handles in `$CAREER_HOME/brand-amplification/campaigns/tag-targets.md`** — not here. Campaign-specific discoveries compound into a queryable brain asset, not a static flywheel entry.
+**Record discovered handles in the person's own file, `$CAREER_HOME/network/people/<slug>.json`** (companies: `network/companies/<slug>.json`) — never in a separate handles registry. People data and people handles live ONLY in network/people (Anand, 2026-12-28). Campaign-specific discoveries compound into that queryable brain asset, not a static flywheel entry. Every person in a post, comment or reply gets a real clickable mention using their verified platform handle; never tag a same-name account that belongs to someone else.
 
 **Amplifier selection — thesis extension over follower count (codified 2026-05-05):**
 
@@ -1054,7 +1055,7 @@ When shipping a new product version, update content in this order:
 | **Highway tags** (join existing flow) | Tap an established audience already searching this topic. Drives discovery NOW. | Discover per campaign via detector protocol (see below). |
 | **Niche tags** (community-specific) | Reach a specific technical or interest community. Lower volume but higher signal-to-noise. | Discover per campaign per platform via search and community exploration. |
 
-**Customer brand tags** — declared in `$CAREER_HOME/brand-amplification/voice-strategies/content-flywheel.md`. Read from there at campaign time; never hardcode here. The instance config should list brand tags in priority order (P1 = always, P2 = profile-building posts, etc.) and any retired tags with reasons.
+**Customer brand tags** — declared in `$CAREER_HOME/brand-amplification/PLAYBOOK.md`. Read from there at campaign time; never hardcode here. The instance config should list brand tags in priority order (P1 = always, P2 = profile-building posts, etc.) and any retired tags with reasons.
 
 **Slot-fill order (apply every time, in this sequence):**
 1. Brand tags — pick in priority order from instance config until brand slots filled
@@ -1147,7 +1148,7 @@ LinkedIn's algorithm appears to sample a post's engagement rate on a small subse
 
 **Post-algorithm qualifier:** first-hour velocity helps only after the post clears relevance for the named audience; it is a distribution input, not the goal.
 
-1. **T+0 min:** publish. Immediately post first comment with tag list and external link (so the post body stays link-free).
+1. **T+0 min:** publish. Immediately post the first comment with tag list and external link (so the post body stays link-free). The first comment must already be saved, jury-passed and essay-linking at least 48 hours BEFORE a scheduled post publishes (gate: `linkedin-scheduled-first-comment-48h`); never promise one that is not saved. Then like the live post and post the saved first comment; both are pre-approved, verify with a receipt.
 2. **T+5 min:** share post URL into 1-2 high-signal direct chats or groups where warm contacts are likely to engage genuinely. Authenticity matters — one real comment beats five hollow likes.
 3. **T+15 min:** check for first comments. Reply to every one substantively within 30 minutes of the comment appearing.
 4. **T+30 min:** if engagement is slow, post a substantive self-reply to your own first comment that adds new information or a question — the new activity can revive the algorithm's attention.

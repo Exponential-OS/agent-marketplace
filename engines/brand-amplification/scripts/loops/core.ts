@@ -8,11 +8,12 @@
 //  - people data lives ONLY in network/people; loops store handle/URL references, never profiles
 //  - LIVE side effects (like / reply / invite) are OFF unless BAE_LOOP_LIVE=1 (build-only default)
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, delimiter } from "node:path";
+import { homedir } from "node:os";
 
 export type Route = "composio" | "linkedin-community" | "ligosocial" | "browser";
 export const ROUTE_ORDER: Route[] = ["composio", "linkedin-community", "ligosocial", "browser"];
-export type RootCause = "auth" | "rate_limit" | "tool_unavailable" | "timeout" | "schema" | "forbidden_action" | "receipt_mismatch" | "gate_blocked" | "paid_blocked" | "unknown";
+export type RootCause = "auth" | "rate_limit" | "tool_unavailable" | "timeout" | "schema" | "forbidden_action" | "receipt_mismatch" | "gate_blocked" | "paid_blocked" | "empty_result" | "unknown";
 
 export interface LoopPaths { name: string; out: string; state: string; workspace: string }
 export function loopPaths(workspace: string, name: string, stateDir?: string): LoopPaths {
@@ -36,7 +37,7 @@ export function classify(e: unknown): RootCause {
   const m = String((e as Error)?.message ?? e).toLowerCase();
   if (/401|403|auth|login|not connected|token/.test(m)) return "auth";
   if (/429|rate/.test(m)) return "rate_limit";
-  if (/timeout|timed out/.test(m)) return "timeout";
+  if (/timeout|timed out|etimedout/.test(m)) return "timeout";
   if (/enoent|not found|unavailable|no such tool/.test(m)) return "tool_unavailable";
   return "unknown";
 }
@@ -83,13 +84,25 @@ export interface Receipt { run_id: string; step: string; ok: boolean; [k: string
 export function recordReceipt(p: LoopPaths, r: Receipt, now: Date) { appendJsonl(files(p).receipts, [{ loop: p.name, ...r, ts: now.toISOString() }]); }
 
 /** Try routes in xOS-first order; first success wins; every failed route is a structured metric. */
-export async function tryRoutes<T>(p: LoopPaths, runId: string, step: string, what: string, now: Date, fn: (route: Route) => Promise<T>, routes: Route[] = ROUTE_ORDER): Promise<{ ok: true; route: Route; value: T } | { ok: false }> {
+export async function tryRoutes<T>(p: LoopPaths, runId: string, step: string, what: string, now: Date, fn: (route: Route) => Promise<T>, routes: Route[] = ROUTE_ORDER): Promise<{ ok: true; route: Route; value: T } | { ok: false; errors: string[] }> {
+  const errors: string[] = [];
   for (const route of routes) {
     try { return { ok: true, route, value: await fn(route) }; }
-    catch (e) { if (e instanceof HaltError) throw e; recordFailure(p, runId, step, route, `${what} via ${route}`, e, now); }
+    catch (e) { if (e instanceof HaltError) throw e; errors.push(`${route}: ${String((e as Error)?.message ?? e).slice(0, 160)}`); recordFailure(p, runId, step, route, `${what} via ${route}`, e, now); }
   }
-  return { ok: false };
+  return { ok: false, errors };
 }
+
+/** R14.10: a collector that returns zero records did NOT succeed. Surface its own `error` text so the failure says why. */
+export function assertNonEmpty(out: Record<string, unknown>, key: "records" | "pages", what: string): void {
+  const v = out[key];
+  if (!Array.isArray(v) || v.length === 0) throw fail(`${what} returned 0 ${key}${typeof out.error === "string" ? `: ${out.error.slice(0, 200)}` : ""}`, "empty_result");
+}
+
+/** Result row for a loop that did not run because it is not due or another run holds the lock (never a silent []). */
+export const skippedStep = (skipped: "not_due" | "locked") => skipped === "not_due"
+  ? { step: "loop", ok: true, kind: "skipped", skipped }
+  : { step: "loop", ok: false, kind: "skipped", skipped, reason: "another run holds the loop lock (2h stale limit): this run did nothing, so it is not a success" };
 
 /** LIVE side effects are opt-in. Default is dry-run so a SessionStart autostart can never act publicly. */
 export const isLive = (env: Record<string, string | undefined> = process.env) => env.BAE_LOOP_LIVE === "1";
@@ -99,13 +112,25 @@ export function assertNotTest(what: string) {
   if (process.env.NODE_ENV === "test" || process.env.BUN_TEST === "1") throw fail(`real ${what} runner blocked under test. FIX: inject a mock runner`, "forbidden_action");
 }
 
+/** launchd gives the daily loop a minimal PATH that excludes ~/.local/bin, where uvx (needed by linkedin-community) lives.
+ * Append it when it exists, keeping existing entries and their precedence. Works with the already-installed wrapper too. */
+export function loopEnv(env: Record<string, string | undefined> = process.env, exists: (path: string) => boolean = existsSync): Record<string, string | undefined> {
+  const local = join(env.HOME || homedir(), ".local", "bin");
+  const parts = (env.PATH ?? "").split(delimiter).filter(Boolean);
+  if (!exists(local) || parts.includes(local)) return { ...env };
+  return { ...env, PATH: [...parts, local].join(delimiter) };
+}
+
 /** Default read-only collector: headless Claude restricted to read tools. Callers pass a prompt that forbids writes. */
 export async function headlessJson(prompt: string, allowed = "mcp__composio-connect__COMPOSIO_SEARCH_TOOLS,mcp__composio-connect__COMPOSIO_MULTI_EXECUTE_TOOL,mcp__linkedin-community__*,WebSearch"): Promise<Record<string, unknown>> {
   assertNotTest("headless claude");
   const { spawnSync } = await import("node:child_process");
-  const r = spawnSync("claude", ["-p", prompt, "--allowedTools", allowed], { encoding: "utf8", timeout: 600_000, stdio: ["ignore", "pipe", "pipe"] });
+  // BAE_LOOP_DISABLE=1: the headless session fires SessionStart hooks, and the installed plugin's autostart would otherwise spawn a
+  // NEW loop runner from inside every collector call (found 2026-12-29: lock contention + 809 recorded ETIMEDOUTs).
+  const r = spawnSync("claude", ["-p", prompt, "--allowedTools", allowed], { encoding: "utf8", timeout: Number(process.env.BAE_LOOP_CLAUDE_TIMEOUT_MS ?? 300_000), stdio: ["ignore", "pipe", "pipe"], env: { ...loopEnv(process.env), BAE_LOOP_DISABLE: "1" } });
   if (r.error) throw r.error;
-  if (r.status !== 0) throw new Error(`claude exit ${r.status}: ${r.stderr.slice(0, 200)}`);
+  // stderr starts with permission-rule warnings; the real reason is in stdout ("Not logged in") or at the end of stderr.
+  if (r.status !== 0) throw new Error(`claude exit ${r.status}: ${(r.stdout.trim().slice(0, 160) || r.stderr.trim().slice(-200))}`);
   const m = r.stdout.match(/\{[\s\S]*\}/);
   if (!m) throw fail("no JSON in collector output", "schema");
   return JSON.parse(m[0]);

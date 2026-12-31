@@ -1,4 +1,6 @@
 # Class-aware image brand requirements
+
+> **Superseded 2026-12-28 (playbook R12.6):** the nugget exemption this plan introduced (thewhyman.blog instead of thewhyman.com) is retired. `check.py` now rejects any class override whose `required_in_all` drops `@thewhyman` or `thewhyman.com`; the class mechanism itself stays for other relaxations.
 status: approved (Gate A 2026-12-14; later refinements recorded under "Decisions made during build")
 slug: image-gate-class-aware
 ticket: XOS-519

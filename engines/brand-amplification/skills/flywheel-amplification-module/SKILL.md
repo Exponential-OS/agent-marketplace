@@ -31,3 +31,21 @@ When a new campaign launches, this module activates to squeeze more juice from o
 
 ### 3. Orchestration Support
 This module runs synchronously with the Master Orchestrator. While platform modules push the *new* content, this module handles the *backward integration* of the new content into the historical graph.
+
+<!-- playbook-gates:begin -->
+## Playbook gates (generated from the playbook coverage matrix; do not edit by hand)
+
+This skill owns the playbook rules below. It cites them by id; the rule text lives only in `brand-amplification/PLAYBOOK.md`. Before the action in the Runs column (and after it where it says `post`) run the gate: `bun run "$(ls -dv ~/.claude/plugins/cache/xos/brand-amplification/*/rules/<gate> | tail -1)/handler.ts" '<json>'`. Exit 1 = BLOCK: do not act. Each run writes a receipt to `gate-receipts.jsonl`.
+
+| Rule | Gate | Runs |
+|---|---|---|
+| R5.2 | `mention-coverage-gate` | pre: any post, comment or reply naming a person |
+| R7.1 | `comment-reply-gate` | pre: any network comment |
+| R7.2 | `comment-reply-gate` | pre: any comment or reply |
+| R7.3 | prose only | 'when a reader would want more' is editorial judgment about the reader; the only deterministic part (Gut Hunch wording) is R7.2 |
+| R7.4 | `comment-reply-gate` | pre: any comment or reply; post: comment reaction sweep |
+| R7.5 | `comment-reply-gate` | pre: any comment or reply |
+| R7.6 | `comment-reply-gate` | pre: any hijack comment |
+| R15.1 | `follow-loop-gate` | pre: selecting any X follow target |
+| R15.2 | `follow-loop-gate` | pre: selecting any X follow target |
+<!-- playbook-gates:end -->

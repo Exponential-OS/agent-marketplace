@@ -9,6 +9,8 @@ const GRADUATION_THRESHOLD = 10;
 
 export interface SubstackCascadeSource {
   url: string;
+  /** thewhyman.com page for the same essay: the canonical home and the CTA target (playbook R1.1). Substack `url` is a distribution channel. */
+  canonicalUrl?: string;
   title: string;
   excerpt: string;
 }
@@ -229,6 +231,7 @@ export function buildCascadePlan(
 ): CascadePlan {
   const source: SubstackCascadeSource = {
     url: cleanInline(input.url),
+    canonicalUrl: cleanInline(input.canonicalUrl ?? "") || undefined,
     title: cleanInline(input.title),
     excerpt: cleanInline(input.excerpt),
   };
@@ -236,8 +239,10 @@ export function buildCascadePlan(
     cleanInline(options.linkedInPostUrl ?? "") || LINKEDIN_POST_URL_PLACEHOLDER;
   const spokes = resolveSpokes(options.configuredSpokes);
   const reusedBy = ["linkedin", ...spokes];
+  // Playbook R1.1/R1.2/R5.6: the comment links the canonical thewhyman.com essay; Substack is only the fallback when none is given.
+  const commentLink = source.canonicalUrl || source.url;
   const linkTargetMap: Record<string, string> = {
-    "linkedin.comment": source.url,
+    "linkedin.comment": commentLink,
   };
 
   const linkedInStep: CascadePlanStep = {
@@ -250,12 +255,13 @@ export function buildCascadePlan(
     screenshotRef: SCREENSHOT_ID,
     visualReviewRequired: true,
     linkPlacement: "first comment only",
-    linkTarget: source.url,
+    linkTarget: commentLink,
     bodyLinkAllowed: false,
     draft: buildLinkedInDraft(source),
     notes: [
       `Screenshot to take: the Substack post at ${source.url}`,
-      `COMMENT link target: ${source.url}`,
+      `COMMENT link target: ${commentLink}`,
+      ...(source.canonicalUrl ? [] : ["No canonicalUrl given: the link target is the Substack distribution URL. The canonical home is thewhyman.com (playbook R1.1); pass canonicalUrl so the comment links it."]),
       "The link goes in the LinkedIn comment, never the body.",
       "VISUAL REVIEW REQUIRED before posting.",
     ],
@@ -392,6 +398,8 @@ function parseCliArgs(args: string[]): {
     const arg = args[i];
     if (arg === "--url") {
       source.url = args[++i] ?? "";
+    } else if (arg === "--canonical-url") {
+      source.canonicalUrl = args[++i] ?? "";
     } else if (arg === "--title") {
       source.title = args[++i] ?? "";
     } else if (arg === "--excerpt") {
@@ -412,7 +420,7 @@ function parseCliArgs(args: string[]): {
 function assertCliSource(source: Partial<SubstackCascadeSource>): asserts source is SubstackCascadeSource {
   if (!source.url || !source.title || !source.excerpt) {
     throw new Error(
-      "Usage: bun scripts/cascade-plan.ts --url <substack-url> --title <title> --excerpt <excerpt> [--spokes x,threads,facebook] [--linkedin-url <url>]",
+      "Usage: bun scripts/cascade-plan.ts --url <substack-url> [--canonical-url <thewhyman.com-url>] --title <title> --excerpt <excerpt> [--spokes x,threads,facebook] [--linkedin-url <url>]",
     );
   }
 }

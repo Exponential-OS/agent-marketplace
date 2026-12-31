@@ -1,0 +1,16 @@
+{
+  "name": "card-typography-gate",
+  "slug": "card-typography-gate",
+  "version": "1.0.0",
+  "status": "active",
+  "created": "2026-12-28",
+  "type": "gate",
+  "canonical": "handler.ts",
+  "playbook_rules": ["R12.9","R12.10","R12.11","R12.12","R12.13","R12.14"],
+  "description": "One fixed brand type spec per platform, never resized per post. Never cuts, rewords, shrinks or splits text; flags overflow for the owner; leaves scheduled posts' images alone. The proposed density limits and body size are PROVISIONAL: reported in receipt.pending, never blocking.",
+  "enforcement": { "how": "handler.ts", "runtime": "bun", "kit": "lib/gate-kit.ts", "spec": "lib/card-spec.ts", "receipts": "$CLAUDE_PLUGIN_DATA/gate-receipts.jsonl", "no_python_harness": true },
+  "exit_codes": { "0": "PASS (pending items may exist)", "1": "BLOCK" },
+  "fail_closed": true,
+  "wired_into": "run by the owning skills (see the playbook coverage matrix) before attaching a card; not a PreToolUse hook.",
+  "origin": "Anand, 2026-12-28: fixed typography, never resized per post; carousels only for long articles; the 130-word and 40px proposal is not final."
+}

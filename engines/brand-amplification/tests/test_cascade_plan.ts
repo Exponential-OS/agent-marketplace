@@ -124,4 +124,15 @@ describe("cascade planner", () => {
     expect(serialized).not.toContain("webhook");
     expect(serialized).not.toContain("transport");
   });
+
+  test("R1.1/R1.2: the LinkedIn comment links the canonical thewhyman.com essay, Substack stays a distribution URL", () => {
+    const canonicalUrl = "https://thewhyman.com/essays/the-operating-system-underneath-ai";
+    const plan = buildCascadePlan({ ...source, canonicalUrl });
+    expect(plan.linkTargetMap["linkedin.comment"]).toBe(canonicalUrl);
+    expect(plan.sequence[0].linkTarget).toBe(canonicalUrl);
+    expect(plan.sequence[0].notes.join("\n")).not.toContain("No canonicalUrl given");
+    const fallback = buildCascadePlan(source);
+    expect(fallback.linkTargetMap["linkedin.comment"]).toBe(source.url);
+    expect(fallback.sequence[0].notes.join("\n")).toContain("No canonicalUrl given");
+  });
 });

@@ -92,6 +92,12 @@ def _validate_requirements(spec: dict) -> None:
                     raise ValueError(f"{path}.{key}[{index}]: expected a string.")
                 if is_override and item.strip() == "":
                     raise ValueError(f"{path}.{key}[{index}]: expected a non-blank string (an empty token matches every image).")
+            # Playbook R12.6 (Anand, 2026-12-26/28): EVERY image shows @thewhyman and thewhyman.com. The 2026-12-13 nugget
+            # exemption (thewhyman.blog instead of .com) is retired, so a class override cannot drop either handle.
+            if is_override and key == "required_in_all":
+                for must in ("@thewhyman", "thewhyman.com"):
+                    if must not in value:
+                        raise ValueError(f"{path}.{key}: must keep {must!r} (playbook R12.6: every image shows @thewhyman and thewhyman.com; class exemptions are retired).")
 
 
 def _resolve_image_class(ctx: dict, asset: Optional[dict] = None) -> object:

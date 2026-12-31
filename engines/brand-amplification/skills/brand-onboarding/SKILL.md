@@ -43,7 +43,7 @@ enforces ACL and provenance on every operation.
 |---|---|---|
 | `professional-brand.md` | `brand-amplification/identity/professional-brand.md` | Brand voice, tone, narrative pillars, IP firewall. Auto-loaded before every draft. |
 | `handles.md` | `identity/handles.md` | All platform handles. Used by Gates 3, 6, and every distribution module. (primitive write — declared in writes_to_primitives) |
-| `content-flywheel.md` | `brand-amplification/voice-strategies/content-flywheel.md` | Per-user distribution topology — which platform is honey pot, juice hub, spokes. |
+| `content-flywheel.md` | `brand-amplification/PLAYBOOK.md` | Per-user distribution topology — which platform is honey pot, juice hub, spokes. |
 | `social-channel-directory.md` | `brand-amplification/campaigns/social-channel-directory.md` | Channel quality ratings. Gate 2 reads this on every preflight to block banned channels. |
 
 **Write call pattern (owned namespace):**
@@ -148,14 +148,14 @@ After all 9 answers are collected:
    ```
    brain.write("brand-amplification/identity/professional-brand.md", ...)
    brain.write("identity/handles.md", ...)              ← primitive write (writes_to_primitives)
-   brain.write("brand-amplification/voice-strategies/content-flywheel.md", ...)
+   brain.write("brand-amplification/PLAYBOOK.md", ...)
    brain.write("brand-amplification/campaigns/social-channel-directory.md", ...)
    ```
    **If files already exist: ask before overwriting.** Check via `brain.read(path)` — non-null result = file exists.
 
 4. Validate: confirm all 4 writes returned `ok: true`.
 
-5. Run a quick smoke test — check that `brain.read("identity/handles.md")` returns content with at least one handle entry and `brain.read("brand-amplification/voice-strategies/content-flywheel.md")` has platform role assignments.
+5. Run a quick smoke test — check that `brain.read("identity/handles.md")` returns content with at least one handle entry and `brain.read("brand-amplification/PLAYBOOK.md")` has platform role assignments.
 
 ---
 
@@ -169,7 +169,7 @@ Print this summary:
 Files created:
   ✅ brand-amplification/identity/professional-brand.md
   ✅ identity/handles.md  (primitive — shared with Career OS)
-  ✅ brand-amplification/voice-strategies/content-flywheel.md
+  ✅ brand-amplification/PLAYBOOK.md
   ✅ brand-amplification/campaigns/social-channel-directory.md
 
 Cross-session memory: ACTIVE
@@ -205,3 +205,18 @@ The 4 files are local to the user's machine and `$CAREER_HOME` directory. They a
 - **User doesn't know their subreddits yet:** Leave `social-channel-directory.md` with placeholder rows and note: "Update this before your first Reddit spoke post — Gate 2 will block unknown channels."
 - **Files already exist:** Show a diff of what would change. Ask: "Overwrite, merge, or skip?" Never silently overwrite.
 - **$CAREER_HOME not set:** Phase 0 handles this — ask for path and create directory before the interview starts. Default is `~/career-os` for new users. Never default to a personal workspace path.
+
+<!-- playbook-gates:begin -->
+## Playbook gates (generated from the playbook coverage matrix; do not edit by hand)
+
+This skill owns the playbook rules below. It cites them by id; the rule text lives only in `brand-amplification/PLAYBOOK.md`. Before the action in the Runs column (and after it where it says `post`) run the gate: `bun run "$(ls -dv ~/.claude/plugins/cache/xos/brand-amplification/*/rules/<gate> | tail -1)/handler.ts" '<json>'`. Exit 1 = BLOCK: do not act. Each run writes a receipt to `gate-receipts.jsonl`.
+
+| Rule | Gate | Runs |
+|---|---|---|
+| R1.4 | prose only | discretionary ('when useful'); a gate would have to decide usefulness, which is editorial judgment |
+| R1.5 | `canon-credential-gate` | pre: any draft text |
+| R12.1 | `visual-identity-gate` | pre: rendering any asset with the logo |
+| R12.2 | `visual-identity-gate` | pre: rendering any asset |
+| R12.3 | `visual-identity-gate` | pre: rendering any asset |
+| R12.8 | `visual-identity-gate` | pre: rendering any personal-brand asset |
+<!-- playbook-gates:end -->

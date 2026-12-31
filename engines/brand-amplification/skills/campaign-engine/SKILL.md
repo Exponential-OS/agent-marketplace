@@ -90,5 +90,38 @@ Instead, it invokes the Platform Modules in "Drafting Mode":
 - Writes draft Markdown payloads as content files referenced by `campaign.json`; the JSON is the state machine read by dashboard and preflight gates.
 - Updates the parent `initiative.json` campaign reference if the initiative tracks `campaigns[]`.
 
+### 4b. First-comment scheduling check
+Every LinkedIn feed post in the campaign package must carry a saved, jury-passed `first_comment` at least 48h before its scheduled time (rule `linkedin-scheduled-first-comment-48h`, handler in `rules/`). Run it before the package is reported ready; a campaign status or brief may not claim a first comment "will go up" until it passes.
+
 ### 5. Ground Zero Verification
 - Enforces the **Visual-Asset Review Invariant**. It prevents the campaign from moving to the `social-distribution-engine` until a human or secondary reviewer has explicitly verified the visual assets for the generated drafts.
+
+<!-- playbook-gates:begin -->
+## Playbook gates (generated from the playbook coverage matrix; do not edit by hand)
+
+This skill owns the playbook rules below. It cites them by id; the rule text lives only in `brand-amplification/PLAYBOOK.md`. Before the action in the Runs column (and after it where it says `post`) run the gate: `bun run "$(ls -dv ~/.claude/plugins/cache/xos/brand-amplification/*/rules/<gate> | tail -1)/handler.ts" '<json>'`. Exit 1 = BLOCK: do not act. Each run writes a receipt to `gate-receipts.jsonl`.
+
+| Rule | Gate | Runs |
+|---|---|---|
+| R1.6 | `canon-credential-gate` | pre: any named person; also scans for a forbidden handles store |
+| R3.1 | `flywheel-order-gate` | pre: publishing any spoke |
+| R4.1 | prose only | taste and positioning are semantic; a deterministic proxy (keyword list) would give false confidence. It is judged by the jury lanes under R4.5 and R4.7 |
+| R4.2 | `flywheel-order-gate` | pre: publishing the LinkedIn Post |
+| R4.8 | `claim-safety-gate` | pre: any draft with a number or quote |
+| R4.9 | prose only | a reference fact (engagement figure, first customer), not an instruction. It is quoted only through R4.8, which requires sources |
+| R5.7 | `flywheel-sync-gate` | post: any published-article update |
+| R5.9 | `content-card-gate` | pre: attaching more than one page; carousel only for a long article, summary card first, at most 11 pages |
+| R6.1 | `linkedin-scheduled-first-comment-48h` | pre: scheduling any LinkedIn post |
+| R6.2 | `linkedin-scheduled-first-comment-48h` | pre: any brief or status report |
+| R8.1 | `cadence-gate` | pre: scheduling any LinkedIn post |
+| R8.2 | `cadence-gate` | pre: scheduling; post: weekly sweep |
+| R8.3 | `cadence-gate` | pre: scheduling; post: weekly sweep |
+| R8.4 | `cadence-gate` | pre: assigning a slot |
+| R8.5 | `cadence-gate` | pre: acting on a relevance-gate result |
+| R8.6 | `cadence-gate` | pre: closing or dropping a pending item; post: re-raise sweep |
+| R13.1 | `article-shape-gate` | pre: publishing any article |
+| R13.2 | prose only | strategic targeting data (which employers sit on which track); it steers choices but a gate would only restate a list |
+| R13.3 | `article-shape-gate` | pre: publishing an article; post: weekly sweep |
+| R13.4 | prose only | whether a draft is a convergence argument or a plain review is semantic; one of the eight calibration checks under R13.3 covers it as a human or jury attestation |
+| R14.5 | prose only | prioritization is judgment about impact; any formula would be a proxy the owner has not specified |
+<!-- playbook-gates:end -->

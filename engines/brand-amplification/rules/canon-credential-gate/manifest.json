@@ -1,0 +1,16 @@
+{
+  "name": "canon-credential-gate",
+  "slug": "canon-credential-gate",
+  "version": "1.0.0",
+  "status": "active",
+  "created": "2026-12-28",
+  "type": "gate",
+  "canonical": "handler.ts",
+  "playbook_rules": ["R1.1", "R1.2", "R1.5", "R1.6"],
+  "description": "Canon domain (.com on cards/footers/CTAs, .blog only as a channel link), credential wording and LetMeTop spelling, named-person grounding, and the ban on a separate handles store.",
+  "enforcement": { "how": "handler.ts", "runtime": "bun", "kit": "lib/gate-kit.ts", "receipts": "$CLAUDE_PLUGIN_DATA/gate-receipts.jsonl", "no_python_harness": true },
+  "exit_codes": { "0": "PASS", "1": "BLOCK" },
+  "fail_closed": true,
+  "wired_into": "run by the owning skills (see the playbook coverage matrix) before the action; not a PreToolUse hook.",
+  "origin": "Anand, 2026-12-28: each playbook rule is encoded by a skill with a code gate so it cannot be violated."
+}

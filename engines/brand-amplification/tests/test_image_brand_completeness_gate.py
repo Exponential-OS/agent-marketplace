@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE = ROOT / "rules" / "image-brand-completeness-gate"
 LIST_KEYS = ("required_in_all", "required_in_cta", "required_in_company_context")
 MISSING_COM = (
-    "Missing required brand token 'thewhyman.com'. "
+    "Missing required brand token 'The Why Man'. "
     "Add it to the image's signature/bottom bar."
 )
 
@@ -20,11 +20,11 @@ MISSING_COM = (
 @pytest.fixture
 def spec():
     return {"image_requirements": {
-        "required_in_all": ["@thewhyman", "thewhyman.blog", "thewhyman.com"],
+        "required_in_all": ["@thewhyman", "thewhyman.com", "The Why Man"],
         "required_in_cta": [],
         "required_in_company_context": [],
         "by_class": {
-            "nugget_card": {"required_in_all": ["@thewhyman", "thewhyman.blog"]},
+            "nugget_card": {"required_in_all": ["@thewhyman", "thewhyman.com"]},
             "article_art": {},
         },
     }}
@@ -36,7 +36,7 @@ def card(tmp_path):
         path = tmp_path / f"{name}.html"
         path.write_text(
             "<html><body><svg>" + '<circle r="1"/>' * 5
-            + f"</svg><footer>@thewhyman thewhyman.blog {extra}</footer></body></html>",
+            + f"</svg><footer>@thewhyman thewhyman.com {extra}</footer></body></html>",
             encoding="utf-8",
         )
         return path
@@ -125,7 +125,7 @@ def test_inherits(gate, card, spec):
 
 def test_unknown_class(gate, card, spec, campaign):
     good = card("good")
-    bad = card("bad", "thewhyman.com")
+    bad = card("bad", "The Why Man")
     code, verdict = gate(spec, html_file=bad, image_class="nugget_typo")
     assert code == 1
     assert "Unknown" in verdict["reason"]
@@ -155,7 +155,7 @@ def test_unknown_key(gate, card, spec):
 
 
 @pytest.mark.parametrize("key", LIST_KEYS)
-@pytest.mark.parametrize("value", ["thewhyman.blog", None, 0, {}, ["ok", 7]])
+@pytest.mark.parametrize("value", ["thewhyman.com", None, 0, {}, ["ok", 7]])
 def test_bad_value_type(gate, card, spec, key, value):
     spec["image_requirements"]["by_class"]["nugget_card"][key] = value
     assert_shape_error(
@@ -194,7 +194,7 @@ def test_broken_other_class(gate, card, spec, campaign, class_context, broken):
 
 def test_class_without_by_class(gate, card, spec):
     del spec["image_requirements"]["by_class"]
-    code, verdict = gate(spec, html_file=card(extra="thewhyman.com"), image_class="nugget_card")
+    code, verdict = gate(spec, html_file=card(extra="The Why Man"), image_class="nugget_card")
     assert code == 1
     assert "Unknown" in verdict["reason"]
     assert "no classes defined" in verdict["reason"].lower()
@@ -202,7 +202,7 @@ def test_class_without_by_class(gate, card, spec):
 
 @pytest.mark.parametrize("value", ["", 0, False, [], {}, ["nugget_card"]])
 def test_bad_class_value(gate, card, spec, campaign, value):
-    card("bad", "thewhyman.com")
+    card("bad", "The Why Man")
     card("good")
     code, verdict = gate(spec, html_file=card(), image_class=value)
     assert code == 1
@@ -253,7 +253,7 @@ def test_partial_override(gate, card, spec, key, other):
     assert "new-warning" in " ".join(verdict["warn_issues"])
     assert "inherited-warning" in " ".join(verdict["warn_issues"])
     assert "old-warning" not in " ".join(verdict["warn_issues"])
-    assert gate(spec, html_file=card(extra="thewhyman.com new-warning inherited-warning"),
+    assert gate(spec, html_file=card(extra="The Why Man new-warning inherited-warning"),
                 image_class="article_art")[0] == 0
 
 
@@ -343,12 +343,12 @@ def test_preflight_forwards_class(tmp_path, card, spec, campaign, monkeypatch):
 def test_campaign_no_class_compat(gate, card, spec, campaign, outcome):
     del spec["image_requirements"]["by_class"]
     spec["image_requirements"]["required_in_cta"] = ["cta-token"]
-    card("passed", "thewhyman.com cta-token")
+    card("passed", "The Why Man cta-token")
     assets = [{"file": "passed.png"}]
     expected = {"verdict": outcome, "files_checked": 1, "passed": ["passed.html"]}
     classes = {"passed.html": None}
     if outcome in ("WARN", "BLOCK"):
-        card("warned", "thewhyman.com")
+        card("warned", "The Why Man")
         assets.append({"file": "warned.png"})
         expected["files_checked"] += 1
         expected["warned"] = [{"file": "warned.html", "issues": [
@@ -483,7 +483,7 @@ def test_image_classes_keyed_by_path_not_basename(gate, spec, tmp_path, campaign
     for sub in ("a", "b"):
         (tmp_path / sub).mkdir()
         (tmp_path / sub / "card.html").write_text(
-            "<svg>" + "<circle/>" * 5 + "</svg>@thewhyman thewhyman.blog", encoding="utf-8")
+            "<svg>" + "<circle/>" * 5 + "</svg>@thewhyman thewhyman.com", encoding="utf-8")
     code, verdict = gate(spec, campaign_file=campaign(
         {"file": "a/card.png", "image_class": "nugget_card"},
         {"file": "b/card.png", "image_class": None},
@@ -575,3 +575,13 @@ def test_deeply_nested_json_blocks_without_traceback():
 if __name__ == "__main__":
     # CI runs every tests/test_*.py as `python3 <file>`; honour that with pytest as the runner.
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# Playbook R12.6 (Anand, 2026-12-28): the 2026-12-13 nugget exemption (thewhyman.blog instead of thewhyman.com) is retired.
+@pytest.mark.parametrize("dropped", ["thewhyman.com", "@thewhyman"])
+def test_class_override_cannot_drop_the_canonical_domain_or_handle(gate, card, spec, dropped):
+    keep = [t for t in ["@thewhyman", "thewhyman.com"] if t != dropped] + ["thewhyman.blog"]
+    spec["image_requirements"]["by_class"]["nugget_card"] = {"required_in_all": keep}
+    code, verdict = gate(spec, html_file=card(), image_class="nugget_card")
+    assert code == 1
+    assert dropped in verdict["reason"] and "R12.6" in verdict["reason"]

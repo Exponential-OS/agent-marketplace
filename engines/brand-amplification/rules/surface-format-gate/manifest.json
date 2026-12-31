@@ -1,0 +1,16 @@
+{
+  "name": "surface-format-gate",
+  "slug": "surface-format-gate",
+  "version": "1.0.0",
+  "status": "active",
+  "created": "2026-12-28",
+  "type": "gate",
+  "canonical": "handler.ts",
+  "playbook_rules": ["R3.2","R4.3","R5.1","R11.1","R11.2","R11.3"],
+  "description": "Per-surface format rules: no URL in LinkedIn/X post bodies, Substack row, LinkedIn post formatting, X length and daily-plan order.",
+  "enforcement": { "how": "handler.ts", "runtime": "bun", "kit": "lib/gate-kit.ts", "receipts": "$CLAUDE_PLUGIN_DATA/gate-receipts.jsonl", "no_python_harness": true },
+  "exit_codes": { "0": "PASS", "1": "BLOCK" },
+  "fail_closed": true,
+  "wired_into": "run by the owning skills (see the playbook coverage matrix) before the action; not a PreToolUse hook.",
+  "origin": "Anand, 2026-12-28: each playbook rule is encoded by a skill with a code gate so it cannot be violated."
+}

@@ -84,7 +84,7 @@ describe("loop 2 live end to end with a mock runner (no real surface touched)", 
     const w = ws();
     const collector = async () => ({ records: [{ comment_id: "c1", post_url: "u", replied: false }] });
     const r = await C.run(w, { collector, executor: liveCommentExecutor({ p: loopPaths(w, "comments"), runId: "r", now: T0, runner: async () => { throw new Error("down"); } }), live: true, now: T0 });
-    expect(r.some((x) => x.step === "halt")).toBe(true);
+    expect(r.some((x) => x.step === "actions" && x.ok === false)).toBe(true);
     expect(existsSync(join(loopPaths(w, "comments").out, "sent-ledger.jsonl"))).toBe(false);
   });
 });

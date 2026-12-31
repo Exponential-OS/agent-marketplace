@@ -55,7 +55,8 @@ describe("loop 1: metrics & learning", () => {
     expect(rc.some((r) => r.step === "learn:write-back")).toBe(true);
   });
   test("cadence: not due within 6h, due after", async () => {
-    const w = ws(); await M.run(w, { collector, now: T0 }); const p = loopPaths(w, M.NAME);
+    const everywhere: M.Collector = async () => ({ records: [rec("a", "carousel", 1)] });
+    const w = ws(); await M.run(w, { collector: everywhere, now: T0 }); const p = loopPaths(w, M.NAME);
     expect(M.anyDue(p, new Date(T0.getTime() + 3600_000))).toBe(false);
     expect(M.anyDue(p, new Date(T0.getTime() + 7 * 3600_000))).toBe(true);
   });
@@ -144,7 +145,9 @@ describe("loop 2: comments run", () => {
   });
   test("live default executor under test: real runner is blocked, loop halts, nothing is sent", async () => {
     const w = ws(); const res = await C.run(w, { collector: only("linkedin"), live: true, now: T0 });
-    expect(res.at(-1)).toMatchObject({ step: "halt" });
+    // R14.10: an item the loop cannot confirm is skipped and flagged loudly (no halt of the whole loop), and nothing is sent.
+    expect(res.at(-1)).toMatchObject({ step: "actions", kind: "action", ok: false, flagged: ["linkedin:1"] });
+    expect(existsSync(join(loopPaths(w, C.NAME).out, "sent-ledger.jsonl"))).toBe(false);
   });
 });
 
@@ -197,14 +200,14 @@ describe("loop 3: company follow invites", () => {
     expect(() => I.assertFree({ paid: true })).toThrow();
     expect(() => I.assertFree({ tool: "linkedin-community" })).not.toThrow();
   });
-  test("paid discovery on composio falls back to the free linkedin-community route", async () => {
+  test("paid discovery on composio falls back to the next free route (ligosocial)", async () => {
     const w = ws(); people(w, 2); const routes: string[] = [];
     await I.run(w, { discover: async (route) => { routes.push(route); if (route === "composio") return { pages, meta: { tool: "composio_outbound_seat" } }; return { pages }; }, now: T0 });
-    expect(routes).toEqual(["composio", "linkedin-community"]);
+    expect(routes).toEqual(["composio", "ligosocial"]);
     expect(jl(join(loopPaths(w, I.NAME).out, "failure-metrics.jsonl"))[0].root_cause_category).toBe("paid_blocked");
   });
   test("no administered pages is a failure, never a hardcoded fallback", async () => {
     const w = ws(); const r = await I.run(w, { discover: async () => ({ pages: [] }), now: T0 });
-    expect(r).toEqual([{ step: "discover:pages", ok: false }]); expect(existsSync(I.registryPath(w))).toBe(false);
+    expect(r).toMatchObject([{ step: "discover:pages", ok: false, kind: "discover", landed: 0 }]); expect(existsSync(I.registryPath(w))).toBe(false);
   });
 });

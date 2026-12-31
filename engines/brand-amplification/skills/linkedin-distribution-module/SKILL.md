@@ -74,6 +74,8 @@ When distributing to LinkedIn:
 - **Gap Timing:** Enforce a minimum 15-minute gap between LinkedIn spokes to avoid cross-post penalties.
 - **Asset Attachment:** Use correct visual assets based on the campaign specs (e.g., 1200x627 for short posts, no images for comment cascades).
 
+- **Scheduled first comment (HARD GATE):** before scheduling any feed post, run `linkedin-scheduled-first-comment-48h` (see social-distribution-engine -> "Scheduled First-Comment Gate"). The first comment must be saved and jury-passed on its exact text >=48h before publish; otherwise do not schedule, and never write that a first comment "will go up" in a brief.
+
 ### 2. Group Management & Posting
 
 For full LinkedIn Groups discovery + distribution, use the `linkedin-groups-distribution-module` skill.
@@ -109,3 +111,35 @@ Why not a markdown lessons file: `linkedin_post_lint.py` documents the audit tha
 settled this. Of 13 lessons written to prose docs, 1 became something that
 actually ran. A note only helps if someone remembers to read it; a row in the
 store reaches the next campaign's digest whether anyone remembers or not.
+
+<!-- playbook-gates:begin -->
+## Playbook gates (generated from the playbook coverage matrix; do not edit by hand)
+
+This skill owns the playbook rules below. It cites them by id; the rule text lives only in `brand-amplification/PLAYBOOK.md`. Before the action in the Runs column (and after it where it says `post`) run the gate: `bun run "$(ls -dv ~/.claude/plugins/cache/xos/brand-amplification/*/rules/<gate> | tail -1)/handler.ts" '<json>'`. Exit 1 = BLOCK: do not act. Each run writes a receipt to `gate-receipts.jsonl`.
+
+| Rule | Gate | Runs |
+|---|---|---|
+| R1.5 | `canon-credential-gate` | pre: any draft text |
+| R1.6 | `canon-credential-gate` | pre: any named person; also scans for a forbidden handles store |
+| R3.2 | `surface-format-gate` | pre: any LinkedIn post |
+| R3.3 | `linkedin-scheduled-first-comment-48h` | pre: scheduling any LinkedIn post |
+| R5.1 | `surface-format-gate` | pre: any LinkedIn post |
+| R5.2 | `mention-coverage-gate` | pre: any post, comment or reply naming a person |
+| R5.3 | `mention-coverage-gate` | pre: LigoSocial create; post: live mention verification |
+| R5.4 | `content-card-gate` | pre: attaching a card; post: visual review of the rendered file |
+| R5.9 | `content-card-gate` | pre: attaching more than one page; carousel only for a long article, summary card first, at most 11 pages |
+| R6.1 | `linkedin-scheduled-first-comment-48h` | pre: scheduling any LinkedIn post |
+| R6.2 | `linkedin-scheduled-first-comment-48h` | pre: any brief or status report |
+| R6.3 | `first-comment-live-receipt-gate` | post: every live LinkedIn post |
+| R8.4 | `cadence-gate` | pre: assigning a slot |
+| R10.8 | `action-scope-gate` | pre: any LinkedIn browser step; post: tab closed |
+| R12.9 | `card-typography-gate` | pre: attaching any card; the type spec must equal the platform's fixed spec |
+| R12.10 | `card-typography-gate` | pre: attaching any card |
+| R12.11 | `card-typography-gate` | pre: attaching any card; reports PROVISIONAL items as pending, never blocks |
+| R12.12 | `card-typography-gate` | pre: attaching any card; post: no auto-shrink, cut, reword or split |
+| R12.13 | `card-typography-gate` | pre: any change to a scheduled post's image |
+| R12.14 | `card-typography-gate` | pre: attaching any card |
+| R15.3 | `follow-loop-gate` | pre: any LinkedIn action from the retired engager loop (always BLOCK); separate campaigns pass only when declared |
+| R15.4 | `follow-loop-gate` | pre: any separate LinkedIn invite (cross-campaign cap, spacing, stop on warning) |
+| R15.6 | `follow-loop-gate` | pre: any unfollow or remove-connection action |
+<!-- playbook-gates:end -->

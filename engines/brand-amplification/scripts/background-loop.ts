@@ -13,6 +13,8 @@ import * as metrics from "./loops/metrics-learning";
 import * as comments from "./loops/comments";
 import * as invites from "./loops/company-invites";
 import { makeDrafter } from "./loops/drafter";
+import { finalizeRun } from "./loops/guard";
+import { isLive, skippedStep } from "./loops/core";
 
 export const LOOPS = [
   { name: metrics.NAME, due: (w: string, now: Date, sd?: string) => metrics.anyDue(loopPaths(w, metrics.NAME, sd), now), run: (w: string, sd?: string) => metrics.run(w, {}, sd) },
@@ -38,7 +40,17 @@ if (import.meta.main) {
   }
   const targets = LOOPS.filter((l) => !only || l.name === only);
   if (only && targets.length === 0) { console.error(`unknown loop '${only}'. FIX: use one of ${LOOPS.map((l) => l.name).join(", ")}`); process.exit(2); }
-  const out: Record<string, unknown> = {};
-  for (const l of targets) out[l.name] = await l.run(workspace, stateDir);
-  console.log(JSON.stringify(out));
+  // R14.10 (no silent success): every loop run is evaluated by rules/no-silent-success-gate. A loop that was due but produced nothing,
+  // landed zero items, lacks a receipt, or halted is a FAILURE: ALERT line in the brain log + non-zero exit. One summary line per run.
+  const now = new Date();
+  const out: Record<string, Record<string, unknown>[]> = {};
+  for (const l of targets) {
+    const wasDue = l.due(workspace, now, stateDir);
+    const r = (await l.run(workspace, stateDir)) as Record<string, unknown>[];
+    out[l.name] = r.length === 0 && !wasDue ? [skippedStep("not_due")] : r; // an empty result from a DUE loop stays empty so the gate flags it
+  }
+  const runId = `bae-loops-${now.toISOString().replace(/[:.]/g, "")}`;
+  const fin = finalizeRun(workspace, out, { runId, now, dryRun: !isLive() });
+  console.log(JSON.stringify({ run_id: runId, exit_code: fin.exit_code, failed_loops: fin.failed_loops, gate: fin.gate, loops: out }));
+  process.exit(fin.exit_code);
 }

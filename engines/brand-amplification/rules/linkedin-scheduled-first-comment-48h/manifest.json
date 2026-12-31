@@ -1,0 +1,42 @@
+{
+  "name": "linkedin-scheduled-first-comment-48h",
+  "slug": "linkedin-scheduled-first-comment-48h",
+  "version": "1.0.0",
+  "status": "active",
+  "created": "2026-12-28",
+  "type": "gate",
+  "canonical": "handler.ts",
+  "description": "Every scheduled LinkedIn feed post must carry a non-empty, essay-linking first_comment, saved and jury-passed (>=2 families, verdict PASS, sha256 tied to the exact text) at least 48h before its scheduled publish time. Missing, late, unjuried, or edited-after-jury => BLOCK. Also BLOCKS any brief/status text claiming a first comment 'will go up' without that evidence.",
+  "enforcement": {
+    "how": "handler.ts",
+    "runtime": "bun",
+    "log": "$CLAUDE_PLUGIN_DATA/enforcement-log.jsonl",
+    "no_python_harness": true,
+    "input": {
+      "target": "absolute path to linkedin-posts.json",
+      "now": "ISO 8601, default current time",
+      "lead_hours": "default 48",
+      "claims_file": "optional brief/status text to scan for first-comment claims"
+    },
+    "output": {
+      "verdict": "PASS | BLOCK",
+      "reason": "string",
+      "findings": "array of {post, code, detail}",
+      "remediation": "string on BLOCK"
+    }
+  },
+  "exit_codes": {
+    "0": "PASS",
+    "1": "BLOCK"
+  },
+  "fail_closed": true,
+  "wired_into": "invoked by campaign-engine at scheduling time, by linkedin-distribution-module before any schedule action, and before any brief/status report is emitted. Not yet a PreToolUse hook (tracked in the ticket).",
+  "cross_implementation": "Brand Management Bot box: gate.py first-comment-check, same rule id. Keep the contract identical.",
+  "litmus": "For every scheduled post: is first_comment saved, non-empty, essay-linking, jury-passed on the exact text, and was all of that done >=48h before publish? Any no => the post is not schedulable.",
+  "origin": "2026-12-28 'Build the harness before the product.' went live 08:00 PT with no saved first comment; first comment posted 14:21 PT.",
+  "playbook_rules": [
+    "R3.3",
+    "R6.1",
+    "R6.2"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "name": "playbook-coverage-check",
+  "slug": "playbook-coverage-check",
+  "version": "1.0.0",
+  "status": "active",
+  "created": "2026-12-28",
+  "type": "gate",
+  "canonical": "handler.ts",
+  "playbook_rules": ["R14.6", "R14.9"],
+  "description": "Fails when any playbook rule has no matrix row, no owning skill citing its id, no gate, a gate without manifest entry or test, a PROSE row without reason, or an untagged rule bullet.",
+  "enforcement": { "how": "handler.ts", "runtime": "bun", "kit": "lib/gate-kit.ts", "also": "scripts/check-playbook-coverage.ts (CLI, CI, pre-commit)", "no_python_harness": true },
+  "exit_codes": { "0": "PASS", "1": "BLOCK" },
+  "fail_closed": true,
+  "wired_into": "CI test tests/playbook/playbook_coverage_check.test.ts; workspace pre-commit wrapper scripts/check-bae-playbook-coverage.sh",
+  "origin": "Anand, 2026-12-28: CI must fail when a playbook rule has no owning skill or no gate."
+}
