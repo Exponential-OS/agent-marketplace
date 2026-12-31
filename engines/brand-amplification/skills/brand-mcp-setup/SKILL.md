@@ -91,3 +91,15 @@ Recipes at `recipes/<name>.json`. Drop a new file = new MCP supported, no code c
 - Browserbase sessions end after extraction
 
 ### END BRAND-MCP-SETUP ###
+
+<!-- playbook-gates:begin -->
+## Playbook gates (generated from the playbook coverage matrix; do not edit by hand)
+
+This skill owns the playbook rules below. It cites them by id; the rule text lives only in `brand-amplification/PLAYBOOK.md`. Before the action in the Runs column (and after it where it says `post`) run the gate: `bun run "$(ls -dv ~/.claude/plugins/cache/xos/brand-amplification/*/rules/<gate> | tail -1)/handler.ts" '<json>'`. Exit 1 = BLOCK: do not act. Each run writes a receipt to `gate-receipts.jsonl`.
+
+| Rule | Gate | Runs |
+|---|---|---|
+| R14.3 | `ops-receipt-gate` | pre: choosing a route |
+| R14.4 | `ops-receipt-gate` | pre: any browser route |
+| R15.7 | `follow-loop-gate` | pre: choosing a route; post: receipt, tracker row and brain log |
+<!-- playbook-gates:end -->

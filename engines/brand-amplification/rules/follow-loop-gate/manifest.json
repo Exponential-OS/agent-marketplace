@@ -1,0 +1,16 @@
+{
+  "name": "follow-loop-gate",
+  "slug": "follow-loop-gate",
+  "version": "1.1.0",
+  "status": "active",
+  "created": "2026-12-28",
+  "type": "gate",
+  "canonical": "handler.ts",
+  "playbook_rules": ["R15.1","R15.2","R15.3","R15.4","R15.5","R15.6","R15.7","R15.8","R15.9","R15.10"],
+  "description": "Follower-growth loop: sources, exclusions, X follow plus like with caps and pacing, LinkedIn engager loop RETIRED 2026-12-30 (blocked; company-page and AI & Tech Community invites declared via campaign are out of the loop and only held to the cross-campaign invite cap), never unfollow, route order with receipts, 7-day follow-back check, Monday report. Never schedules anything.",
+  "enforcement": { "how": "handler.ts", "runtime": "bun", "kit": "lib/gate-kit.ts", "receipts": "$CLAUDE_PLUGIN_DATA/gate-receipts.jsonl", "no_python_harness": true },
+  "exit_codes": { "0": "PASS", "1": "BLOCK" },
+  "fail_closed": true,
+  "wired_into": "run by the owning skills (see the playbook coverage matrix) before each loop action; not a PreToolUse hook. No routine or schedule exists for the loop (pending Anand).",
+  "origin": "Brand Management Bot follow-loop spec, approved by Anand 2026-12-28 (routine creation still pending). LinkedIn half retired by Anand 2026-12-30 (LinkedIn Premium automated follow)."
+}

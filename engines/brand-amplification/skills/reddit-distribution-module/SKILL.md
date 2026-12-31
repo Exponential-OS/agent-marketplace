@@ -69,3 +69,13 @@ Why not a markdown lessons file: `linkedin_post_lint.py` documents the audit tha
 settled this. Of 13 lessons written to prose docs, 1 became something that
 actually ran. A note only helps if someone remembers to read it; a row in the
 store reaches the next campaign's digest whether anyone remembers or not.
+
+<!-- playbook-gates:begin -->
+## Playbook gates (generated from the playbook coverage matrix; do not edit by hand)
+
+This skill owns the playbook rules below. It cites them by id; the rule text lives only in `brand-amplification/PLAYBOOK.md`. Before the action in the Runs column (and after it where it says `post`) run the gate: `bun run "$(ls -dv ~/.claude/plugins/cache/xos/brand-amplification/*/rules/<gate> | tail -1)/handler.ts" '<json>'`. Exit 1 = BLOCK: do not act. Each run writes a receipt to `gate-receipts.jsonl`.
+
+| Rule | Gate | Runs |
+|---|---|---|
+| R2.3 | `reddit-prepost-viability` | pre: any Reddit draft or post |
+<!-- playbook-gates:end -->

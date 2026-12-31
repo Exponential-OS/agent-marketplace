@@ -23,6 +23,9 @@
     "Any Reddit post immediately before publishing",
     "Any Reddit comment or reply intended as a distribution surface"
   ],
-  "litmus": "Run HOW.py with subreddit and candidate body/title — exit 0=viable, exit 1=blocked, exit 2=warning requiring review",
-  "dispatch_slug": "reddit-prepost-viability"
+  "litmus": "Run HOW.py with subreddit and candidate body/title \u2014 exit 0=viable, exit 1=blocked, exit 2=warning requiring review",
+  "dispatch_slug": "reddit-prepost-viability",
+  "playbook_rules": [
+    "R2.3"
+  ]
 }

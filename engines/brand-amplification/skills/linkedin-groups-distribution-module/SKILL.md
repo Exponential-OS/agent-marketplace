@@ -161,3 +161,18 @@ After a groups post is distributed, add Day+1 reminder in the campaign ledger:
 - Auto-posting to groups without user approval (Irreversible-Action Invariant)
 - Private/invite-only group discovery
 - Group admin relationships (Phase 3)
+
+<!-- playbook-gates:begin -->
+## Playbook gates (generated from the playbook coverage matrix; do not edit by hand)
+
+This skill owns the playbook rules below. It cites them by id; the rule text lives only in `brand-amplification/PLAYBOOK.md`. Before the action in the Runs column (and after it where it says `post`) run the gate: `bun run "$(ls -dv ~/.claude/plugins/cache/xos/brand-amplification/*/rules/<gate> | tail -1)/handler.ts" '<json>'`. Exit 1 = BLOCK: do not act. Each run writes a receipt to `gate-receipts.jsonl`.
+
+| Rule | Gate | Runs |
+|---|---|---|
+| R10.1 | `group-post-gate` | pre: any group post |
+| R10.2 | `group-post-gate` | pre: any group post |
+| R10.3 | `group-post-gate` | pre: group selection |
+| R10.4 | `group-post-gate` | pre: any group post |
+| R10.5 | `group-post-gate` | pre: any group post |
+| R10.6 | `group-post-gate` | pre: any group post |
+<!-- playbook-gates:end -->

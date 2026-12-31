@@ -20,9 +20,11 @@ triggers:
 Create a paste-safe DRAFT-only plan for the Substack -> LinkedIn -> spokes
 funnel:
 
-1. Substack is the honey pot and source long-form.
-2. LinkedIn is the juice hub. It uses a screenshot of the Substack post and puts
-   the Substack URL in the LinkedIn comment only.
+1. thewhyman.com is the canonical home and the CTA target (playbook R1.1);
+   Substack is a distribution channel that carries the same long-form (R1.2).
+2. LinkedIn is the juice hub. It uses a screenshot of the published post and puts
+   the thewhyman.com essay URL (`canonicalUrl`) in the LinkedIn comment only,
+   falling back to the Substack URL with a warning note when none is given.
 3. X and any configured spokes reuse the same screenshot and link one rung up to
    the LinkedIn post URL.
 
@@ -31,11 +33,12 @@ posting UI, capture a screenshot, or call the network.
 
 ## Required Input
 
-- `substackUrl`: canonical URL of the already-written Substack source.
+- `substackUrl`: URL of the already-published Substack copy (distribution channel).
+- `canonicalUrl`: the thewhyman.com page for the same essay (canonical home; used as the comment link).
 - `title`: title of the Substack source.
 - `excerpt`: short excerpt or thesis from the source.
 - Optional configured spokes from
-  `brain.read("brand-amplification/voice-strategies/content-flywheel.md")`. Always
+  `brain.read("brand-amplification/PLAYBOOK.md")`. Always
   include X even when the config does not list it.
 
 **Source-already-published precondition (load-bearing).** This planner cascades an
@@ -48,7 +51,7 @@ unconfirmed, stop and confirm before drafting.
 
 Before drafting, honor the BAE context preflight from
 `social-distribution-engine`: load professional brand and the IP Firewall when
-available (`brain.read("brand-amplification/voice-strategies/content-flywheel.md")`
+available (`brain.read("brand-amplification/PLAYBOOK.md")`
 — IP Firewall section). If the IP Firewall is unavailable, keep the copy generic and
 flag the missing context. The plan must honor section 1-only and
 no-outside-work-disclosure constraints from the source long-form.
@@ -119,3 +122,13 @@ Include:
 - Funnel rule: spokes link to LinkedIn, never directly to Substack.
 - Plain-text rule: no markdown tables and no pipe characters in drafts or plan.
 - Scope rule: brand-amplification only.
+
+<!-- playbook-gates:begin -->
+## Playbook gates (generated from the playbook coverage matrix; do not edit by hand)
+
+This skill owns the playbook rules below. It cites them by id; the rule text lives only in `brand-amplification/PLAYBOOK.md`. Before the action in the Runs column (and after it where it says `post`) run the gate: `bun run "$(ls -dv ~/.claude/plugins/cache/xos/brand-amplification/*/rules/<gate> | tail -1)/handler.ts" '<json>'`. Exit 1 = BLOCK: do not act. Each run writes a receipt to `gate-receipts.jsonl`.
+
+| Rule | Gate | Runs |
+|---|---|---|
+| R3.1 | `flywheel-order-gate` | pre: publishing any spoke |
+<!-- playbook-gates:end -->

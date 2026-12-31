@@ -45,7 +45,7 @@ Always start your response with:
 **Triggers:** "distribute campaign [name]", "post campaign"
 
 When a campaign is ready for distribution, the Engine acts as a Master Coordinator:
-1. **Load User Configuration:** Read `brain.read("brand-amplification/voice-strategies/content-flywheel.md")` to understand *their* unique topology.
+1. **Load User Configuration:** Read `brain.read("brand-amplification/PLAYBOOK.md")` to understand *their* unique topology.
    - Which platform is configured as their **Honey Pot** (source of truth/conversion)?
    - Which platform acts as **The Juice** (primary engagement hub)?
    - Which platforms are **The Spokes** (traffic drivers)?
@@ -73,7 +73,7 @@ Before distributing to *any* channel, check the Global Channel Value Directory v
 |---|---|---|---|
 | `professional-brand.md` | `brain.read("brand-amplification/identity/professional-brand.md")` | Brand voice, tone, positioning, narrative pillars | Emit `⚠️ brand context missing — draft may be off-voice` and proceed |
 | `handles.md` | `brain.read("identity/handles.md")` | Active platform handles, CTA destinations | Proceed, but omit handle-specific CTAs |
-| `content-flywheel.md` | `brain.read("brand-amplification/voice-strategies/content-flywheel.md")` — IP Firewall section | Terms that must NEVER appear in published content | **BLOCK** — cannot draft without IP firewall loaded |
+| `content-flywheel.md` | `brain.read("brand-amplification/PLAYBOOK.md")` — IP Firewall section | Terms that must NEVER appear in published content | **BLOCK** — cannot draft without IP firewall loaded |
 | Campaign package (if distributing existing campaign) | `brain.read("brand-amplification/campaigns/initiatives/<initiative-slug>/campaigns/<campaign-slug>/campaign.json")` | Assets, platform copy, surface coverage matrix | Required for distribution mode; not required for fresh-draft mode |
 
 **Context load is silent** — do not narrate "loading brand context…" to the user. Just load, then draft.
@@ -312,6 +312,24 @@ Exit 0 = PASS. Exit 1 = BLOCK. Exit 2 = WARN.
 
 ---
 
+## Scheduled First-Comment Gate (MANDATORY — 48h before any scheduled LinkedIn post)
+
+Rule id `linkedin-scheduled-first-comment-48h` (Anand, 2026-12-28). A scheduled LinkedIn feed post is not schedulable until its `first_comment` is SAVED and JURY-PASSED at least 48h before the publish time:
+
+`first_comment: { text (non-empty, links the essay), saved_at, jury: { verdict: "PASS", text_sha256: sha256(text), families: [>=2], at } }`
+
+- The jury result is tied to the EXACT text by hash. Edit the text after the jury and the hash no longer matches: re-run the jury.
+- Missing, empty, bare-string, late (saved or juried inside the 48h window), single-family jury, or hash mismatch => BLOCK. Fail closed: an unparseable schedule or unreadable posts file also BLOCKs.
+- No brief, status report or hand-off may say a first comment "will go up" unless that field is saved and jury-passed. Pass the text as `claims_file` and the gate blocks the claim itself.
+- A post scheduled less than 48h out cannot satisfy this. Reschedule it; do not waive the gate.
+- Scope: LinkedIn feed posts. Group posts, comments and replies are out of scope; published/cancelled items are skipped.
+
+```
+bun run "$(ls -dv ~/.claude/plugins/cache/xos/brand-amplification/*/rules/linkedin-scheduled-first-comment-48h | tail -1)/handler.ts" '{"target":"/abs/linkedin-posts.json","claims_file":"/abs/brief.md"}'
+```
+
+Exit 0 = PASS, 1 = BLOCK (surface the remediation, do not schedule or report). Origin: 2026-12-28 "Build the harness before the product." went live 08:00 PT with no saved first comment; it was posted 14:21 PT. Same contract as the Brand Management Bot box's `gate.py first-comment-check`.
+
 ## Execution Flow
 1. **Pre-flight:** Run `validate-campaign-preflight.py` once for the entire campaign. BLOCK = fix before proceeding.
 2. **Per-component:** For each content piece, run the appropriate Per-Content Publish Gate above before touching any publish UI.
@@ -395,3 +413,36 @@ nowhere else. It briefly existed in both `~/cyborg/rules/` and a proposed `HOW.p
 — two paths for one slug, which the signal-pollution invariant forbids: a rule
 that runs from two places can disagree with itself, and fixing one copy silently
 leaves the other wrong.
+
+<!-- playbook-gates:begin -->
+## Playbook gates (generated from the playbook coverage matrix; do not edit by hand)
+
+This skill owns the playbook rules below. It cites them by id; the rule text lives only in `brand-amplification/PLAYBOOK.md`. Before the action in the Runs column (and after it where it says `post`) run the gate: `bun run "$(ls -dv ~/.claude/plugins/cache/xos/brand-amplification/*/rules/<gate> | tail -1)/handler.ts" '<json>'`. Exit 1 = BLOCK: do not act. Each run writes a receipt to `gate-receipts.jsonl`.
+
+| Rule | Gate | Runs |
+|---|---|---|
+| R1.1 | `canon-credential-gate` | pre: any card, footer, CTA or post |
+| R1.2 | `canon-credential-gate` | pre: any CTA or Substack item |
+| R1.3 | prose only | a permission, not a constraint: it grants approved-source status and has nothing to violate. Its enforceable half (the jury) is R4.7 |
+| R2.1 | prose only | descriptive table of platform roles; the enforceable rules acting on it are R2.2, R2.3 and sections 3 to 15 |
+| R2.2 | `jury-approval-gate` | pre: any Substack Notes post |
+| R4.4 | `jury-approval-gate` | pre: applying any jury fix |
+| R4.5 | `jury-approval-gate` | pre: any public action |
+| R4.6 | `jury-approval-gate` | pre: asking the owner for approval |
+| R4.7 | `jury-approval-gate` | pre: any public action on any platform |
+| R4.8 | `claim-safety-gate` | pre: any draft with a number or quote |
+| R4.10 | `claim-safety-gate` | pre: any public text |
+| R5.7 | `flywheel-sync-gate` | post: any published-article update |
+| R5.8 | `jury-approval-gate` | pre: sending any draft for review |
+| R9.1 | `distribution-warmup-gate` | pre: any WhatsApp warm-up |
+| R9.2 | `distribution-warmup-gate` | pre: any WhatsApp send |
+| R9.3 | `distribution-warmup-gate` | pre: any text mentioning the community |
+| R9.4 | `distribution-warmup-gate` | pre: any Pitch Form submission |
+| R14.1 | `ops-receipt-gate` | pre: asking the owner anything |
+| R14.2 | `ops-receipt-gate` | post: every action |
+| R14.3 | `ops-receipt-gate` | pre: choosing a route |
+| R14.4 | `ops-receipt-gate` | pre: any browser route |
+| R14.6 | `playbook-coverage-check` | CI and pre-commit: every playbook change |
+| R14.8 | `action-scope-gate` | pre: any publish, resend or direct outreach |
+| R14.9 | `playbook-coverage-check` | CI and pre-commit: every playbook change |
+<!-- playbook-gates:end -->

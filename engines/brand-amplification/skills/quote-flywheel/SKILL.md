@@ -35,7 +35,7 @@ transport.
 5. Honor the no-outside-work-disclosure firewall. Before adding any framing
    beyond the generic template, load the BAE context preflight from
    `social-distribution-engine`: professional brand plus the IP Firewall in
-   `brand-amplification/voice-strategies/content-flywheel.md`. If the IP
+   `brand-amplification/PLAYBOOK.md`. If the IP
    Firewall is unavailable, use only the generic frame and flag the missing
    context before approval.
 6. The Irreversible-Action Invariant applies. Approval logs approval only.
@@ -188,3 +188,31 @@ mode. Eligibility is not graduation.
 Graduation requires an explicit human decision in a future turn, and even a
 graduated mode remains gated by the Irreversible-Action Invariant. Never
 auto-graduate from approval counts alone.
+
+<!-- playbook-gates:begin -->
+## Playbook gates (generated from the playbook coverage matrix; do not edit by hand)
+
+This skill owns the playbook rules below. It cites them by id; the rule text lives only in `brand-amplification/PLAYBOOK.md`. Before the action in the Runs column (and after it where it says `post`) run the gate: `bun run "$(ls -dv ~/.claude/plugins/cache/xos/brand-amplification/*/rules/<gate> | tail -1)/handler.ts" '<json>'`. Exit 1 = BLOCK: do not act. Each run writes a receipt to `gate-receipts.jsonl`.
+
+| Rule | Gate | Runs |
+|---|---|---|
+| R1.1 | `canon-credential-gate` | pre: any card, footer, CTA or post |
+| R5.4 | `content-card-gate` | pre: attaching a card; post: visual review of the rendered file |
+| R5.5 | `content-card-gate` | pre: attaching a card |
+| R5.6 | `content-card-gate` | pre: any image-bearing post |
+| R5.9 | `content-card-gate` | pre: attaching more than one page; carousel only for a long article, summary card first, at most 11 pages |
+| R12.1 | `visual-identity-gate` | pre: rendering any asset with the logo |
+| R12.2 | `visual-identity-gate` | pre: rendering any asset |
+| R12.3 | `visual-identity-gate` | pre: rendering any asset |
+| R12.4 | `content-card-gate` | pre: attaching a card |
+| R12.5 | `content-card-gate` | pre: attaching a card |
+| R12.6 | `visual-identity-gate` | pre: any image; post: rendered-file text check |
+| R12.7 | prose only | a location note (the generator runs on the Brand Management Bot box, outside this repo); there is no behavior in this plugin to check |
+| R12.8 | `visual-identity-gate` | pre: rendering any personal-brand asset |
+| R12.9 | `card-typography-gate` | pre: attaching any card; the type spec must equal the platform's fixed spec |
+| R12.10 | `card-typography-gate` | pre: attaching any card |
+| R12.11 | `card-typography-gate` | pre: attaching any card; reports PROVISIONAL items as pending, never blocks |
+| R12.12 | `card-typography-gate` | pre: attaching any card; post: no auto-shrink, cut, reword or split |
+| R12.13 | `card-typography-gate` | pre: any change to a scheduled post's image |
+| R12.14 | `card-typography-gate` | pre: attaching any card |
+<!-- playbook-gates:end -->

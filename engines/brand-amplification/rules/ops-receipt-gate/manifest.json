@@ -1,0 +1,16 @@
+{
+  "name": "ops-receipt-gate",
+  "slug": "ops-receipt-gate",
+  "version": "1.0.0",
+  "status": "active",
+  "created": "2026-12-28",
+  "type": "gate",
+  "canonical": "handler.ts",
+  "playbook_rules": ["R14.1", "R14.2", "R14.3", "R14.4"],
+  "description": "Never re-ask, one decision at a time, action receipts, route fallback order and browser-last discipline.",
+  "enforcement": { "how": "handler.ts", "runtime": "bun", "kit": "lib/gate-kit.ts", "receipts": "$CLAUDE_PLUGIN_DATA/gate-receipts.jsonl", "no_python_harness": true },
+  "exit_codes": { "0": "PASS", "1": "BLOCK" },
+  "fail_closed": true,
+  "wired_into": "run by the owning skills (see the playbook coverage matrix) before the action; not a PreToolUse hook.",
+  "origin": "Anand, 2026-12-28: each playbook rule is encoded by a skill with a code gate so it cannot be violated."
+}

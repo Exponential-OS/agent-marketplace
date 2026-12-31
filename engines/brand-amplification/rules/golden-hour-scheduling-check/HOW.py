@@ -38,8 +38,10 @@ except ImportError:
 # Research basis: LinkedIn algorithm data (Hootsuite/Sprout 2024), X engagement benchmarks,
 # Instagram internal signal studies, Substack open-rate patterns.
 GOLDEN_WINDOWS: dict[str, list[tuple[int, int, int, int]]] = {
-    "linkedin_article": [(7, 30, 9, 0), (11, 30, 13, 0), (17, 0, 18, 30)],
-    "linkedin_post":    [(7, 30, 9, 0), (11, 30, 13, 0), (17, 0, 18, 30)],
+    # Playbook R8.4 (Anand, 2026-12-28): LinkedIn golden hours are Tue/Thu 7-9 AM PT, preferably 8:00 AM PT.
+    # The window only applies on golden days (see GOLDEN_DAYS); Mon-Sat slots outside it are legitimate (R8.1, R8.2).
+    "linkedin_article": [(7, 0, 9, 0)],
+    "linkedin_post":    [(7, 0, 9, 0)],
     "x_thread":         [(8, 0, 10, 0), (12, 0, 13, 0), (17, 0, 18, 0)],
     "instagram":        [(6, 0, 9, 0),  (11, 0, 13, 0), (19, 0, 21, 0)],
     "substack":         [(6, 0, 10, 0)],
@@ -47,13 +49,20 @@ GOLDEN_WINDOWS: dict[str, list[tuple[int, int, int, int]]] = {
     "facebook":         [(9, 0, 13, 0)],
 }
 
+# Playbook R8.4: only these weekdays (0=Mon … 6=Sun) have a golden window for the platform key; elsewhere no window check.
+GOLDEN_DAYS: dict[str, list[int]] = {
+    "linkedin_article": [1, 3],   # Tue, Thu
+    "linkedin_post":    [1, 3],
+}
+
 # Days to avoid (0=Mon … 6=Sun); empty = any day is fine
+# Playbook R8.1 (Anand, 2026-12-28): post Monday to Saturday, NEVER on Sunday. The old Fri-Sun rule is retired.
 BAD_DAYS: dict[str, list[int]] = {
-    "linkedin_article": [4, 5, 6],   # Fri–Sun: B2B audience offline
-    "linkedin_post":    [4, 5, 6],
-    "x_thread":         [5, 6],
+    "linkedin_article": [6],
+    "linkedin_post":    [6],
+    "x_thread":         [6],
     "instagram":        [],
-    "substack":         [4, 5, 6],   # Newsletter readers on Thu or earlier
+    "substack":         [6],
     "reddit":           [5, 6],
     "facebook":         [5, 6],
 }
@@ -135,10 +144,13 @@ def _check(label: str, platform_key: str, raw_dt: str, tz, findings: list) -> da
             "severity": "warn",
             "component": label,
             "issue": f"Scheduled on {dt.strftime('%A')} — low-engagement day for {platform_key}",
-            "fix": "Move to Mon–Thu for best algorithmic reach",
+            "fix": "Move to Monday to Saturday (never Sunday); golden slots are Tue/Thu 7-9 AM PT, preferably 8:00 AM PT",
         })
 
     windows = GOLDEN_WINDOWS.get(platform_key, [])
+    golden_days = GOLDEN_DAYS.get(platform_key)
+    if golden_days is not None and dt.weekday() not in golden_days:
+        windows = []  # not a golden day: any Mon-Sat slot is fine (R8.1), golden slots are reserved for high brand-creation posts (R8.4)
     if windows and not _in_golden_window(dt.time(), windows):
         golden_hours = 60 if platform_key in ("linkedin_article", "linkedin_post", "substack") else 30
         findings.append({

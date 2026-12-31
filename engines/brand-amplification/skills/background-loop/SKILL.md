@@ -60,6 +60,9 @@ Discovers every administered page at runtime (no hardcoded page), merges into th
 marked `not_seen_in_discovery` and never invited), reads each page's FRESH free credits, invites at most that many
 (and at most 50/run) from `network/people`, never repeats a person per page. Paid paths (Outbound/seat/paid) are rejected
 as `paid_blocked`; route fallback goes composio -> linkedin-community (free) -> ligosocial -> browser.
+Page discovery also reads the company pages named on the operator's own LinkedIn profile (`linkedin_username thewhyman`, experience section) and merges
+them with the registry. Pages that cannot be confirmed as administered go to `unverified_profile_pages`, flagged and never invited. A failed profile
+read is a failed `discover:profile` step, not a silent fallback to registry data.
 
 ## Shared hard rules (encoded in code, tested in tests/background_loops.test.ts)
 - Receipt per action; no receipt => `HaltError`, the loop stops and records `receipt_mismatch`.
@@ -67,3 +70,38 @@ as `paid_blocked`; route fallback goes composio -> linkedin-community (free) -> 
 - xOS-first routing; browser last. People data only in `network/people/`.
 
 Output header when invoked manually: `━━━ Brand Amplification: Background Loops ━━━`
+
+<!-- playbook-gates:begin -->
+## Playbook gates (generated from the playbook coverage matrix; do not edit by hand)
+
+This skill owns the playbook rules below. It cites them by id; the rule text lives only in `brand-amplification/PLAYBOOK.md`. Before the action in the Runs column (and after it where it says `post`) run the gate: `bun run "$(ls -dv ~/.claude/plugins/cache/xos/brand-amplification/*/rules/<gate> | tail -1)/handler.ts" '<json>'`. Exit 1 = BLOCK: do not act. Each run writes a receipt to `gate-receipts.jsonl`.
+
+| Rule | Gate | Runs |
+|---|---|---|
+| R4.7 | `jury-approval-gate` | pre: any public action on any platform |
+| R6.3 | `first-comment-live-receipt-gate` | post: every live LinkedIn post |
+| R7.1 | `comment-reply-gate` | pre: any network comment |
+| R7.2 | `comment-reply-gate` | pre: any comment or reply |
+| R7.4 | `comment-reply-gate` | pre: any comment or reply; post: comment reaction sweep |
+| R7.7 | `retired-surface-guard` | pre: any LinkedIn comment, reply or connect action; post: file diff |
+| R8.1 | `cadence-gate` | pre: scheduling any LinkedIn post |
+| R8.2 | `cadence-gate` | pre: scheduling; post: weekly sweep |
+| R8.3 | `cadence-gate` | pre: scheduling; post: weekly sweep |
+| R8.6 | `cadence-gate` | pre: closing or dropping a pending item; post: re-raise sweep |
+| R10.7 | `action-scope-gate` | pre: any company-page action |
+| R10.8 | `action-scope-gate` | pre: any LinkedIn browser step; post: tab closed |
+| R12.13 | `card-typography-gate` | pre: any change to a scheduled post's image |
+| R14.1 | `ops-receipt-gate` | pre: asking the owner anything |
+| R14.2 | `ops-receipt-gate` | post: every action |
+| R14.10 | `no-silent-success-gate` | post: every loop step and every loop run; the runner exits non-zero and writes an ALERT line to the brain log on any empty or unverified result |
+| R15.1 | `follow-loop-gate` | pre: selecting any X follow target |
+| R15.2 | `follow-loop-gate` | pre: selecting any X follow target |
+| R15.3 | `follow-loop-gate` | pre: any LinkedIn action from the retired engager loop (always BLOCK); separate campaigns pass only when declared |
+| R15.4 | `follow-loop-gate` | pre: any separate LinkedIn invite (cross-campaign cap, spacing, stop on warning) |
+| R15.5 | `follow-loop-gate` | pre: any X follow or like |
+| R15.6 | `follow-loop-gate` | pre: any unfollow or remove-connection action |
+| R15.7 | `follow-loop-gate` | pre: choosing a route; post: receipt, tracker row and brain log |
+| R15.8 | `follow-loop-gate` | post: the 7-day follow-back sweep |
+| R15.9 | `follow-loop-gate` | post: the Monday report |
+| R15.10 | `follow-loop-gate` | pre: any scheduled or routine-triggered run |
+<!-- playbook-gates:end -->

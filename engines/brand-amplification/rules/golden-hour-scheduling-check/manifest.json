@@ -10,18 +10,20 @@
   "description": "Validates that campaign components are scheduled during platform-specific golden-hour windows — the peak-velocity windows where early engagement carries maximum algorithmic weight. Golden hour = first 60 min after publish (LinkedIn/Substack) or 30 min (X/Instagram). Gate is advisory: all findings are WARNs (wrong timing degrades performance, does not invalidate the campaign).",
   "platforms": {
     "linkedin_article": {
-      "golden_windows": ["07:30-09:00", "11:30-13:00", "17:00-18:30"],
-      "bad_days": ["Friday", "Saturday", "Sunday"],
+      "golden_windows": ["07:00-09:00"],
+      "golden_days": ["Tuesday", "Thursday"],
+      "bad_days": ["Sunday"],
       "golden_hour_minutes": 60
     },
     "linkedin_post": {
-      "golden_windows": ["07:30-09:00", "11:30-13:00", "17:00-18:30"],
-      "bad_days": ["Friday", "Saturday", "Sunday"],
+      "golden_windows": ["07:00-09:00"],
+      "golden_days": ["Tuesday", "Thursday"],
+      "bad_days": ["Sunday"],
       "golden_hour_minutes": 60
     },
     "x_thread": {
       "golden_windows": ["08:00-10:00", "12:00-13:00", "17:00-18:00"],
-      "bad_days": ["Saturday", "Sunday"],
+      "bad_days": ["Sunday"],
       "golden_hour_minutes": 30
     },
     "instagram": {
@@ -31,7 +33,7 @@
     },
     "substack": {
       "golden_windows": ["06:00-10:00"],
-      "bad_days": ["Friday", "Saturday", "Sunday"],
+      "bad_days": ["Sunday"],
       "golden_hour_minutes": 60
     },
     "reddit": {
@@ -51,7 +53,7 @@
     "example": "\"scheduled_at\": \"2026-05-08T08:00:00-07:00\""
   },
   "litmus": "Run HOW.py with campaign_file — exit 0=all scheduled components in golden windows, exit 2=WARN (outside windows, bad days, tight spacing, or no scheduled_at found).",
-  "how_to_pass": "Add scheduled_at (ISO 8601 with timezone) to each campaign component. Schedule within platform golden windows. Space same-platform posts ≥2 hours apart. Prefer Mon–Thu for LinkedIn, Substack, and Reddit.",
+  "how_to_pass": "Add scheduled_at (ISO 8601 with timezone) to each campaign component. Schedule within platform golden windows. Space same-platform posts ≥2 hours apart. Post Monday to Saturday, never Sunday (playbook R8.1); LinkedIn golden slots are Tue/Thu 7-9 AM PT, preferably 8:00 (R8.4).",
   "files": {
     "HOW.py": "Golden hour timing gate — check scheduled_at against platform windows",
     "AUDIT.py": "Compliance audit — report warn rate over configurable lookback window",

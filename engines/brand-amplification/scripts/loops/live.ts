@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { HaltError, ROUTE_ORDER, classify, fail, headlessJson, recordFailure, type LoopPaths, type Route } from "./core";
 import type { Comment, Draft, Executor } from "./comments";
+import { PROFILE_TOOLS, PROFILE_USERNAME, parseProfile, profilePrompt, type ProfilePage } from "./company-profile";
 import { assertFree, type Candidate, type InviteExecutor, type Page } from "./company-invites";
 
 export type Action = "like" | "reply" | "comment_state" | "discover_pages" | "credits" | "invite";
@@ -76,7 +77,7 @@ export function liveCommentExecutor(ctx: Ctx): Executor {
   };
 }
 
-export function liveInviteExecutor(ctx: Ctx): InviteExecutor & { discover: (route: Route) => Promise<{ pages: Page[]; meta?: { paid?: boolean; tool?: string } }> } {
+export function liveInviteExecutor(ctx: Ctx): InviteExecutor & { discover: (route: Route) => Promise<{ pages: Page[]; meta?: { paid?: boolean; tool?: string } }>; discoverProfile: () => Promise<ProfilePage[]> } {
   return {
     async credits(page) {
       const r = await viaRoutes(ctx, "credits", `credits:${page.company_id}`, (rt) => `Route ${rt}. READ-ONLY: read the FREE monthly invite-to-follow credits remaining right now for LinkedIn company page ${page.company_id} (${page.name}) from the page-admin surface. Change nothing. Output {"ok":true,"credits_remaining":0}.`, (o) => ({ credits_remaining: num(o, "credits_remaining") }));
@@ -86,6 +87,9 @@ export function liveInviteExecutor(ctx: Ctx): InviteExecutor & { discover: (rout
       const r = await viaRoutes(ctx, "invite", `invite:${page.company_id}`, (rt) => `Route ${rt}. Using ONLY the free admin 'invite to follow' credits of company page ${page.company_id} (${page.name}), invite at most ${people.length} of these people (LinkedIn profile URLs): ${JSON.stringify(people.map((x) => x.linkedin))}. Never an Outbound/paid/seat product. Report what you actually invited. Output {"ok":true,"invited":0,"tool":"<tool or UI surface used>","paid":false}.`, (o) => ({ invited: num(o, "invited"), tool: typeof o.tool === "string" ? o.tool : undefined, paid: o.paid === true }));
       assertFree({ paid: r.value.paid, tool: r.value.tool });
       return { invited: r.value.invited, meta: { paid: r.value.paid, tool: r.value.tool } };
+    },
+    async discoverProfile() {
+      return parseProfile(await (ctx.runner ?? defaultRunner)(profilePrompt(PROFILE_USERNAME, ctx.runId), PROFILE_TOOLS));
     },
     async discover(route) {
       const out = await (ctx.runner ?? defaultRunner)(`Route ${route}. READ-ONLY: list EVERY LinkedIn company page the operator administers with free invite-to-follow credits remaining this month. Never invite, post or change anything. ${GUARD} Output {"ok":true,"pages":[{"company_id":"","name":"","slug":"","credits_remaining":0,"monthly_cap":0,"refill_date":""}],"paid":false}. run_id=${ctx.runId}`, ROUTE_TOOLS[route]);

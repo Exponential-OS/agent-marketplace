@@ -13,7 +13,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { liveCommentExecutor } from "./live";
-import { SURFACES, HaltError, acquireLock, appendJsonl, fail, files, headlessJson, isDue, isLive, loopPaths, markDone, readJsonl, recordFailure, recordReceipt, releaseLock, rejectWriteActions, tryRoutes, writeAtomic, type LoopPaths, type Route } from "./core";
+import { SURFACES, HaltError, assertNonEmpty, skippedStep, acquireLock, appendJsonl, fail, files, headlessJson, isDue, isLive, loopPaths, markDone, readJsonl, recordFailure, recordReceipt, releaseLock, rejectWriteActions, tryRoutes, writeAtomic, type LoopPaths, type Route } from "./core";
 
 export const NAME = "comments";
 export const STEP_EVERY_HOURS = 4;
@@ -81,7 +81,8 @@ const pendingFile = (p: LoopPaths) => join(p.out, "pending-owner-decision.jsonl"
 const draftsFile = (p: LoopPaths) => join(p.out, "drafts.jsonl"); // written by the drafting + jury + approval flow; newest line per comment wins
 const sentFile = (p: LoopPaths) => join(p.out, "sent-ledger.jsonl");
 const likesFile = (p: LoopPaths) => join(p.out, "likes-ledger.jsonl");
-const key = (x: { surface: string; comment_id: string }) => `${x.surface}:${x.comment_id}`;
+/** Reddit ids appear both bare and with the t1_ prefix in comments-seen (ocawhen vs t1_ocawhen): one comment, one key. */
+const key = (x: { surface: string; comment_id: string }) => `${x.surface}:${String(x.comment_id).replace(/^t[13]_/, "")}`;
 
 export function renderPending(p: LoopPaths, runId: string, now: Date): number {
   const latest = new Map<string, Record<string, unknown>>();
@@ -100,22 +101,23 @@ export async function run(workspace: string, deps: Deps = {}, stateDir?: string)
   const live = deps.live ?? isLive();
   const collector = deps.collector ?? defaultCollector; const f = files(p);
   const seenLog = join(p.out, "comments-seen.jsonl");
-  if (!acquireLock(p, now)) return [];
+  if (!acquireLock(p, now)) return [skippedStep("locked")];
   const runId = `${NAME}-${now.toISOString().replace(/[:.]/g, "")}`; const results: Record<string, unknown>[] = [];
   const exec = deps.executor ?? (live ? liveCommentExecutor({ p, runId, now }) : dryRunExecutor(p));
   try {
     // PHASE 1: collect (read-only), with receipt.
     for (const s of stepsFor().filter((x) => isDue(p, x.id, STEP_EVERY_HOURS, now))) {
       const got = await tryRoutes(p, runId, s.id, `comment collection on ${s.surface}`, now, async (route) => {
-        const recs = validateComments((await collector(s.surface, route, runId)).records).map((r) => ({ ...r, surface: s.surface, run_id: runId, route, collected_at: now.toISOString() }));
+        const raw = await collector(s.surface, route, runId); assertNonEmpty(raw as Record<string, unknown>, "records", `${route} comments collector`);
+        const recs = validateComments(raw.records).map((r) => ({ ...r, surface: s.surface, run_id: runId, route, collected_at: now.toISOString() }));
         const before = readJsonl(seenLog).filter((r) => r.run_id === runId && r.surface === s.surface).length;
         appendJsonl(seenLog, recs);
         const landed = readJsonl(seenLog).filter((r) => r.run_id === runId && r.surface === s.surface).length - before;
-        const ok = landed === recs.length; recordReceipt(p, { run_id: runId, step: s.id, route, expected: recs.length, landed, ok }, now);
+        const ok = recs.length > 0 && landed === recs.length; recordReceipt(p, { run_id: runId, step: s.id, route, expected: recs.length, landed, ok }, now); // R14.10: 0 === 0 is not a receipt
         if (!ok) { recordFailure(p, runId, s.id, route, `receipt for ${s.id}`, fail("collection receipt mismatch", "receipt_mismatch"), now); throw new HaltError(`no receipt for ${s.id}`); }
         return recs.length;
       });
-      if (got.ok) { markDone(p, s.id, now); results.push({ step: s.id, ok: true, route: got.route, landed: got.value }); } else results.push({ step: s.id, ok: false });
+      if (got.ok) { markDone(p, s.id, now); results.push({ step: s.id, ok: true, kind: "collect", route: got.route, landed: got.value, receipt_ok: true }); } else results.push({ step: s.id, ok: false, kind: "collect", landed: 0, reason: got.errors.join(" | ").slice(0, 600) });
     }
     // PHASE 2: act on the latest state of every comment, oldest first.
     const latest = new Map<string, Comment>();
@@ -124,20 +126,21 @@ export async function run(workspace: string, deps: Deps = {}, stateDir?: string)
     const sent = new Set(readJsonl(sentFile(p)).map((r) => key(r as never)));
     const liked = new Set(readJsonl(likesFile(p)).map((r) => key(r as never)));
     const pending = new Map<string, Record<string, unknown>>(); for (const r of readJsonl(pendingFile(p))) pending.set(key(r as never), r);
-    let drafted = 0;
+    let drafted = 0; let attempted = 0; let confirmed = 0; const flagged: string[] = [];
     const open = [...latest.values()].filter((c) => !c.is_own).sort((a, b) => String(a.comment_ts ?? "").localeCompare(String(b.comment_ts ?? "")));
     for (const c of open) {
       const k = key(c);
+      try {
       // Like / Support
       // Dedup likes the same way as replies: own ledger first, then a FRESH read (the collected flag can be stale).
       if (shouldLike(c) && !liked.has(k) && !(live && (await exec.state(c)).liked)) {
-        await exec.like(c);
+        attempted++; await exec.like(c);
         if (live) {
           const st = await exec.state(c);
           const ok = st.liked; recordReceipt(p, { run_id: runId, step: `like:${k}`, ok }, now);
           if (!ok) { recordFailure(p, runId, `like:${k}`, undefined, "like not confirmed", fail("like receipt mismatch", "receipt_mismatch"), now); throw new HaltError(`no receipt for like ${k}`); }
-          appendJsonl(likesFile(p), [{ surface: c.surface, comment_id: c.comment_id, liked_at: now.toISOString() }]); liked.add(k);
-        } else recordReceipt(p, { run_id: runId, step: `like:${k}`, ok: true, dry_run: true }, now);
+          appendJsonl(likesFile(p), [{ surface: c.surface, comment_id: c.comment_id, liked_at: now.toISOString() }]); liked.add(k); confirmed++;
+        } else { recordReceipt(p, { run_id: runId, step: `like:${k}`, ok: true, dry_run: true }, now); confirmed++; }
       }
       // Reply
       if (c.replied || sent.has(k)) continue;
@@ -151,12 +154,12 @@ export async function run(workspace: string, deps: Deps = {}, stateDir?: string)
       const fresh = live ? (await exec.state(c)).ourReply : false;
       const g = replyGate(c, draft, fresh || c.replied || sent.has(k), policy);
       if (g.action === "send" && draft) {
-        await exec.reply(c, draft);
+        attempted++; await exec.reply(c, draft);
         if (live) {
           const ok = (await exec.state(c)).ourReply; recordReceipt(p, { run_id: runId, step: `reply:${k}`, ok }, now);
           if (!ok) { recordFailure(p, runId, `reply:${k}`, undefined, "reply not confirmed", fail("reply receipt mismatch", "receipt_mismatch"), now); throw new HaltError(`no receipt for reply ${k}`); }
-          appendJsonl(sentFile(p), [{ surface: c.surface, comment_id: c.comment_id, text_sha: sha(draft.text), sent_at: now.toISOString() }]); sent.add(k);
-        } else recordReceipt(p, { run_id: runId, step: `reply:${k}`, ok: true, dry_run: true, would_send_sha: sha(draft.text) }, now);
+          appendJsonl(sentFile(p), [{ surface: c.surface, comment_id: c.comment_id, text_sha: sha(draft.text), sent_at: now.toISOString() }]); sent.add(k); confirmed++;
+        } else { recordReceipt(p, { run_id: runId, step: `reply:${k}`, ok: true, dry_run: true, would_send_sha: sha(draft.text) }, now); confirmed++; }
       } else if (g.action === "block" && g.reasons.includes("duplicate_prevented")) {
         recordReceipt(p, { run_id: runId, step: `reply:${k}`, ok: true, skipped: "duplicate_prevented" }, now);
       } else if (g.action === "pending-owner-decision" || g.action === "block") {
@@ -165,9 +168,20 @@ export async function run(workspace: string, deps: Deps = {}, stateDir?: string)
         const row = { surface: c.surface, comment_id: c.comment_id, post_url: c.post_url, comment_text: c.text ?? "", draft_text: draft?.text ?? null, status: g.action === "block" ? "blocked" : "pending-owner-decision", reasons: g.reasons, first_raised_at: prev?.first_raised_at ?? now.toISOString(), raised_count: ((prev?.raised_count as number) ?? 0) + 1, last_raised_at: now.toISOString() };
         appendJsonl(pendingFile(p), [row]); pending.set(k, row);
       }
+      } catch (e) {
+        // A reply that may have gone out but is unconfirmed can double-post on the next run: that still halts the whole loop.
+        if (e instanceof HaltError && String(e.message).startsWith("no receipt for reply")) throw e;
+        // Anything else (e.g. reddit comment_state unsupported on every route, a like with no receipt) skips THIS item, flags it loudly, and the loop continues.
+        recordFailure(p, runId, `item:${k}`, undefined, "item skipped, could not be confirmed", e, now);
+        const prev = pending.get(k);
+        const row = { surface: c.surface, comment_id: c.comment_id, post_url: c.post_url, comment_text: c.text ?? "", draft_text: null, status: "unconfirmable", reasons: [String((e as Error).message).slice(0, 200)], first_raised_at: prev?.first_raised_at ?? now.toISOString(), raised_count: ((prev?.raised_count as number) ?? 0) + 1, last_raised_at: now.toISOString() };
+        appendJsonl(pendingFile(p), [row]); pending.set(k, row); flagged.push(k);
+      }
     }
     renderPending(p, runId, now);
+    // R14.10: every attempted action needs a receipt; a flagged item makes the step (and the run) fail loudly.
+    results.push({ step: "actions", kind: "action", ok: flagged.length === 0 && attempted === confirmed, attempted, confirmed, flagged, dry_run: !live, reason: flagged.length ? `${flagged.length} item(s) flagged unconfirmable: ${flagged.slice(0, 5).join(", ")}` : undefined });
     return results;
-  } catch (e) { results.push({ step: "halt", ok: false, halted: String((e as Error).message) }); return results; }
+  } catch (e) { results.push({ step: "halt", ok: false, kind: "halt", halted: String((e as Error).message) }); return results; }
   finally { releaseLock(p); }
 }

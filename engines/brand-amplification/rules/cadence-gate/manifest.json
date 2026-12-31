@@ -1,0 +1,16 @@
+{
+  "name": "cadence-gate",
+  "slug": "cadence-gate",
+  "version": "1.0.0",
+  "status": "active",
+  "created": "2026-12-28",
+  "type": "gate",
+  "canonical": "handler.ts",
+  "playbook_rules": ["R8.1","R8.2","R8.3","R8.4","R8.5","R8.6"],
+  "description": "Posting cadence: no Sunday LinkedIn, weekly floors, per-surface coverage, golden hours and dependency order, no skipped slots, pending-ask hygiene.",
+  "enforcement": { "how": "handler.ts", "runtime": "bun", "kit": "lib/gate-kit.ts", "receipts": "$CLAUDE_PLUGIN_DATA/gate-receipts.jsonl", "no_python_harness": true },
+  "exit_codes": { "0": "PASS", "1": "BLOCK" },
+  "fail_closed": true,
+  "wired_into": "run by the owning skills (see the playbook coverage matrix) before the action; not a PreToolUse hook.",
+  "origin": "Anand, 2026-12-28: each playbook rule is encoded by a skill with a code gate so it cannot be violated."
+}

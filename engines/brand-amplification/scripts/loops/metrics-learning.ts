@@ -6,7 +6,8 @@
 //   signals/performance-learnings.json    latest learnings: per surface + per dimension working / not_working
 import { join } from "node:path";
 import { existsSync } from "node:fs";
-import { SURFACES, HaltError, acquireLock, appendJsonl, files, headlessJson, isDue, loopPaths, markDone, readJsonl, recordFailure, recordReceipt, releaseLock, rejectWriteActions, tryRoutes, writeAtomic, fail, type LoopPaths, type Route } from "./core";
+import { ROUTE_TOOLS } from "./live";
+import { SURFACES, HaltError, assertNonEmpty, skippedStep, acquireLock, appendJsonl, files, headlessJson, isDue, loopPaths, markDone, readJsonl, recordFailure, recordReceipt, releaseLock, rejectWriteActions, tryRoutes, writeAtomic, fail, type LoopPaths, type Route } from "./core";
 
 export const NAME = "metrics-learning";
 export const STEP_EVERY_HOURS = 6;
@@ -61,13 +62,17 @@ export function learn(rows: Record<string, unknown>[], minSamples = 3) {
 }
 
 export interface Deps { collector?: Collector; now?: Date }
-const defaultCollector: Collector = async (surface, route, runId) => headlessJson(`You are the BAE metrics collector (READ-ONLY). Route: ${route}. Collect post statistics for the operator's recent and old posts on ${surface}. NEVER post, reply, comment, like, DM, invite or publish. Output ONLY JSON {"records":[{"post_url":"","metrics":{"impressions":0,"likes":0,"comments":0,"shares":0},"format":"","pillar":"","hook":"","topic":"","posted_at":""}]}. run_id=${runId}`) as Promise<{ records: Record<string, unknown>[] }>;
+/** Route-specific read hints. Verified 2026-12-29: linkedin-community get_person_profile(sections="posts") returns each post with impressions and reactions. */
+const ROUTE_HINT: Partial<Record<Route, string>> = {
+  "linkedin-community": "For linkedin use get_person_profile with linkedin_username=thewhyman and sections=posts; each post shows its impressions, reactions, comments and reposts.",
+};
+const defaultCollector: Collector = async (surface, route, runId) => headlessJson(`You are the BAE metrics collector (READ-ONLY). Route: ${route}. ${ROUTE_HINT[route] ?? ""} Collect post statistics for the operator's recent and old posts on ${surface}. NEVER post, reply, comment, like, DM, invite or publish. If you cannot read real numbers, output {"records":[],"error":"<why>"} and do not invent any. Output ONLY JSON {"records":[{"post_url":"","metrics":{"impressions":0,"likes":0,"comments":0,"shares":0},"format":"","pillar":"","hook":"","topic":"","posted_at":""}]}. run_id=${runId}`, ROUTE_TOOLS[route]) as Promise<{ records: Record<string, unknown>[] }>;
 
 export function anyDue(p: LoopPaths, now: Date) { return stepsFor().some((s) => isDue(p, s.id, STEP_EVERY_HOURS, now)); }
 
 export async function run(workspace: string, deps: Deps = {}, stateDir?: string) {
   const p = loopPaths(workspace, NAME, stateDir); const now = deps.now ?? new Date(); const collector = deps.collector ?? defaultCollector;
-  if (!acquireLock(p, now)) return [];
+  if (!acquireLock(p, now)) return [skippedStep("locked")];
   const f = files(p); const statsLog = join(p.out, "post-stats.jsonl");
   const history = join(workspace, "brand-amplification", "signals", "performance-history.jsonl");
   const learnings = join(workspace, "brand-amplification", "signals", "performance-learnings.json");
@@ -75,29 +80,31 @@ export async function run(workspace: string, deps: Deps = {}, stateDir?: string)
   try {
     for (const s of stepsFor().filter((x) => isDue(p, x.id, STEP_EVERY_HOURS, now))) {
       const got = await tryRoutes(p, runId, s.id, `stats collection on ${s.surface}`, now, async (route) => {
-        const recs = validateStats((await collector(s.surface, route, runId)).records)
+        const raw = await collector(s.surface, route, runId); assertNonEmpty(raw as Record<string, unknown>, "records", `${route} stats collector`);
+        const recs = validateStats(raw.records)
           .map(enhance).map((r) => ({ ...r, surface: s.surface, run_id: runId, route, collected_at: now.toISOString() }));
         const before = readJsonl(statsLog).filter((r) => r.run_id === runId && r.surface === s.surface).length;
         appendJsonl(statsLog, recs); appendJsonl(history, recs);
         // RECEIPT: re-read both sinks; no receipt => stop the loop, no learning from unconfirmed data.
         const landed = readJsonl(statsLog).filter((r) => r.run_id === runId && r.surface === s.surface).length - before;
         const inHistory = readJsonl(history).filter((r) => r.run_id === runId && r.surface === s.surface).length;
-        const ok = landed === recs.length && inHistory === recs.length;
+        const ok = recs.length > 0 && landed === recs.length && inHistory === recs.length; // R14.10: 0 === 0 is not a receipt
         recordReceipt(p, { run_id: runId, step: s.id, route, expected: recs.length, landed, history_landed: inHistory, ok }, now);
         if (!ok) { recordFailure(p, runId, s.id, route, `receipt for ${s.id}`, fail(`expected ${recs.length} landed ${landed}/${inHistory}`, "receipt_mismatch"), now); throw new HaltError(`no receipt for ${s.id}`); }
         return recs.length;
       });
-      if (got.ok) { markDone(p, s.id, now); results.push({ step: s.id, ok: true, route: got.route, landed: got.value }); }
-      else results.push({ step: s.id, ok: false });
+      if (got.ok) { markDone(p, s.id, now); results.push({ step: s.id, ok: true, kind: "collect", route: got.route, landed: got.value, receipt_ok: true }); }
+      else results.push({ step: s.id, ok: false, kind: "collect", landed: 0, reason: got.errors.join(" | ").slice(0, 600) });
     }
     // Learn from everything collected so far, then write back to the brain with a receipt.
     const all = readJsonl(statsLog);
-    if (all.length) {
+    if (all.length && results.some((r) => r.kind === "collect" && r.ok === true)) { // only re-learn when this run landed fresh rows
       const body = { generated_at: now.toISOString(), run_id: runId, by: "bae background loop 1 (metrics-learning)", why: "what is working / not working per surface, for BAE planning", surfaces: learn(all) };
       writeAtomic(learnings, JSON.stringify(body, null, 1) + "\n");
-      recordReceipt(p, { run_id: runId, step: "learn:write-back", ok: existsSync(learnings), surfaces: Object.keys(body.surfaces).length }, now);
+      const wb = existsSync(learnings); recordReceipt(p, { run_id: runId, step: "learn:write-back", ok: wb, surfaces: Object.keys(body.surfaces).length }, now);
+      results.push({ step: "learn:write-back", ok: wb, kind: "learn", receipt_ok: wb });
     }
     return results;
-  } catch (e) { results.push({ step: "halt", ok: false, halted: String((e as Error).message) }); return results; }
+  } catch (e) { results.push({ step: "halt", ok: false, kind: "halt", halted: String((e as Error).message) }); return results; }
   finally { releaseLock(p); }
 }

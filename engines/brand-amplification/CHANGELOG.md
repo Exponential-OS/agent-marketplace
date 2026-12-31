@@ -1,6 +1,87 @@
 <!-- product-vs-solution: example -->
 # Changelog
 
+## [0.72.1] - 2026-12-30 - R15: LinkedIn engager follow loop retired (LinkedIn Premium automated follow); X loop unchanged
+
+Anand 2026-12-30 retired the LinkedIn engager loop (invite 2nd-degree contacts, follow 3rd-degree and beyond) in favor of LinkedIn Premium automated follow.
+- `rules/follow-loop-gate` 1.1.0: every LinkedIn action from the loop now BLOCKs (R15.3 `linkedin-engager-loop-retired`, regardless of degree, note or caps). Degree, note-template/jury and 15-follows-a-day checks are removed. Separate LinkedIn activities (company-page invites R10.7, AI & Tech Community invites) are not the loop: declared via `campaign` (`company_page_invite`, `ai_tech_community_invite`) they skip the loop checks and keep only the cross-campaign 15 invites/day cap, ~60 s spacing and stop-on-warning (R15.4). Unfollow stays blocked everywhere (R15.6). X follow plus like (R15.5), sources, exclusions, route, sweep, report, routine approval: unchanged.
+- Playbook section 15 (the one playbook): R15.3 replaced, R15.4 trimmed, R15.1/R15.2/R15.8 and implementation notes reworded for X-only, Conflict-register row 18, open item J removed, matrix rows updated. Skill "Playbook gates" blocks regenerated.
+- Tests: `tests/playbook/follow_loop_gate.test.ts` rewritten for the retirement and the carve-out.
+
+## [Unreleased] - company-invites: profile first, admin routes only as fallback; landed count de-duplicated
+
+- Discovery reads the operator's LinkedIn profile FIRST. Only if that read fails does it fall back to admin-list routes: Composio, LigoSocial, browser (in that order; linkedin-community is the profile route, not a fallback). A profile failure with a working fallback is still recorded: `discover:profile` ok:false plus a failure-metrics row. 0 pages from every source is still the loud R14.10 failure.
+- Brain-log summary double counted profile pages (profile step + pages step = 20). `discover:pages.landed` is now the unique page count in the registry (companies + flagged unverified); the `discover:profile` step carries `landed_counted_in` and `finalizeRun` skips it in the sum. Other loops are unchanged.
+
+## [Unreleased] - company-invites discovery reads the operator's own LinkedIn profile
+
+Anand 2026-12-29: "company pages are on my profile." Composio, LigoSocial and the browser all answer "unsupported" for listing administered pages.
+- New `scripts/loops/company-profile.ts`: reads the experience section of `linkedin_username thewhyman` via linkedin-community `get_person_profile` (the ONLY tool that headless session may use), merges it with the registry, never invents ids or credits.
+- Admin verdict per page: verified = an admin-list route returned it, or the registry has recorded admin invites (run_history). Everything else is kept in `unverified_profile_pages`, flagged `admin_verified:false`, and never planned or invited.
+- A failed or empty profile read is its own `discover:profile` ok:false step (non-zero exit + ALERT). 0 pages from every source is still the loud R14.10 failure.
+
+## [0.72.0] - 2026-12-29 - R14.10 no silent success: loops cannot report ok:true on empty or unverified results
+
+Anand 2026-12-29: "Silent success with empty results is worse than a hard crash... the loops should have gates."
+- New `rules/no-silent-success-gate` (R14.10), wired into the runner via `scripts/loops/guard.ts`: every loop run is evaluated after it
+  finishes. ok:true with landed 0, no receipt, an unconfirmed action, a failed step, a halted loop, or a due loop that returned nothing is a BLOCK.
+- `scripts/background-loop.ts` now writes ONE summary line per run to `brand-amplification/brand-action-log.jsonl` (override: `BAE_BRAIN_LOG`),
+  an ALERT line per failing loop (`surface_to: brand-management-bot-morning-brief`), reads both back, and exits 1 on any failure.
+  It used to exit 0 always and write nothing to the brain log.
+- metrics-learning: empty records throw (the collector's own `error` text is kept) instead of landing 0 with `0 === 0` receipts; the
+  collector is now given the ROUTE's tools (was one fixed tool list for every route); linkedin-community gets a `get_person_profile(posts)` hint
+  (verified to return impressions and reactions per post). Failed surfaces are not marked done, so they retry next run instead of parking for 6h.
+- comments: an item whose state/like cannot be confirmed (reddit comment_state is unsupported on every route) is skipped, flagged `unconfirmable`
+  in pending-owner-decision, and the loop continues; an unconfirmed REPLY still halts (possible double post). Reddit `t1_x` and `x` are one comment.
+- company-invites: discovery uses the route-restricted discoverer in dry-run too; a failure reports each route's reason and how many pages the registry still lists.
+- core: `ETIMEDOUT` classified as timeout; `BAE_LOOP_CLAUDE_TIMEOUT_MS` (default 300000, was 600000) bounds each headless call.
+- Generated `run-daily.sh` no longer `exec`s: it logs a loud line and propagates the exit code. (Installed copy at
+  `~/Library/Application Support/bae-loops/run-daily.sh` is NOT modified by this change; re-run `install-launchd.ts` to regenerate it.)
+- PATH: headless collector calls, the generated run-daily.sh and the LaunchAgent plist now include ~/.local/bin, so uvx can start the linkedin-community MCP.
+
+## [0.71.0] - 2026-12-28 - Anand's later Dec 28 rules: hybrid single card, fixed type spec, follower-growth loop
+
+Anand 2026-12-28 (4:51 to 5:15 PM PT): "teach xos all that you are learning so that it can create right content too."
+- Playbook now has 99 rules (was 82): 89 gated, 10 prose-only, 23 distinct gates. New: R5.9 (carousel only for long articles),
+  R12.9 to R12.14 (fixed card typography), section 15 / R15.1 to R15.10 (follower-growth loop).
+- `lib/gate-kit.ts`: provisional tier. `P()` findings go to `receipt.pending` and never change the verdict, so a gate can WARN about
+  a value Anand has not decided without blocking. `lib/card-spec.ts` holds the fixed per-platform spec in one place.
+- New `rules/card-typography-gate` (R12.9 to R12.14): spec must equal the platform's fixed spec (never resized per post), shared
+  typography, never cut/reword/shrink/split text (a too-tall post is flagged for the owner), scheduled posts' images untouched, alt text.
+  The proposed 130-word / 70% fill limits and 40px body are PROVISIONAL: pending warnings only.
+- New `rules/follow-loop-gate` (R15.1 to R15.10): sources, exclusions, degree-based action (2nd invite with jury-passed note, 3rd+ follow),
+  caps and pacing, X follow plus like, never unfollow, route order and receipts, 7-day follow-back check, Monday report. It never
+  schedules anything; a scheduled run needs Anand's routine approval (R15.10).
+- `rules/content-card-gate`: default is ONE hybrid card (`twm-hybrid-card`); carousel only for `source_kind: long_article`
+  (summary card first, 11 pages max); no auto-split (overflow is flagged); header must carry logo mark, photo, signature, @thewhyman, thewhyman.com;
+  per-platform canvases (X 1080x1350, Instagram 1080x1350, Substack Notes and post image added).
+- Old canon fixed: `golden-hour-scheduling-check` (Sunday-only bad day; LinkedIn golden window Tue/Thu 7-9 PT), `image-brand-completeness-gate`
+  (class overrides can no longer drop @thewhyman or thewhyman.com; tests updated), `cascade-planner` (`canonicalUrl` = thewhyman.com is the comment
+  link; Substack is the fallback with a warning). Skill text for Instagram, X and Substack updated.
+- Parser (`lib/playbook-coverage.ts`) treats numbered sections other than the conflict register and coverage matrix as rule sections; unnumbered Appendix sections are reference data.
+- Still open: `x-distribution-module` short-hook text beyond the lines edited here, wiring gates as hooks, and `/ship-feature` for XOS-579.
+
+## [0.70.0] - 2026-12-28 - one gate per playbook rule, coverage enforced in CI
+
+Anand 2026-12-28: "Different skills should encode this and have gates to check for each rule so that it never gets violated."
+- 82 playbook rules now carry ids `R<section>.<n>`. 72 are enforced by deterministic, fail-closed gates that emit receipts
+  (`lib/gate-kit.ts`, `rules/*-gate/handler.ts`, 19 new gate dirs including the coverage check, plus the existing first-comment and reddit gates); 10 are prose-only with a
+  stated reason. Each owning skill cites its ids in a generated "Playbook gates" block (`scripts/sync-playbook-gates.ts`), never the rule prose.
+- `scripts/check-playbook-coverage.ts` + `rules/playbook-coverage-check` fail when a rule has no matrix row, no owning skill citing it,
+  no gate, a gate missing from its manifest or tests, a PROSE row without a reason, or a rule bullet with no id.
+  `tests/playbook/playbook_coverage_check.test.ts` runs it against the real playbook when `BAE_PLAYBOOK` / `BAE_REQUIRE_PLAYBOOK=1` is set.
+- Not done here: the older `golden-hour-scheduling-check`, `image-brand-completeness-gate` exemption and `cascade-planner` still teach the old canon;
+  `cadence-gate` and `visual-identity-gate` supersede them for the new rules, wiring them out is XOS-579. Gates are invoked by skills, not PreToolUse hooks.
+
+## [0.69.0] - 2026-12-28 - linkedin-scheduled-first-comment-48h gate
+
+New rule `rules/linkedin-scheduled-first-comment-48h` (handler.ts, Bun): every scheduled LinkedIn feed post needs a non-empty,
+essay-linking `first_comment` saved and jury-passed (>=2 families, PASS, sha256 tied to the exact text) at least 48h before publish.
+Fails closed on missing/late/unjuried/edited-after-jury, unparseable schedule, or unreadable posts file, and blocks any brief or
+status text claiming a first comment "will go up" without that evidence. Documented in social-distribution-engine,
+linkedin-distribution-module and campaign-engine. 14 tests. Origin: 2026-12-28 post went live 08:00 PT with no first comment (posted
+14:21 PT). Same rule id and contract as the Brand Management Bot box's gate.py first-comment-check. Not yet a PreToolUse hook.
+
 ## [0.68.1] - 2026-12-23 - live Loop 3: LigoSocial may discover administered company pages
 
 Fixes the live capability table in scripts/loops/live.ts: CAPABILITY.ligosocial.discover_pages was false, so a LIVE

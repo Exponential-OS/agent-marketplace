@@ -67,3 +67,15 @@ Signal collection is always local. Opt-in sync to aggregator is a separate user 
 
 **Invocation rule:** fire ONLY when `campaign.analytics` is populated (i.e., 48–72h after post).
 If `analytics` is empty, signal-collector skips gracefully (no error).
+
+<!-- playbook-gates:begin -->
+## Playbook gates (generated from the playbook coverage matrix; do not edit by hand)
+
+This skill owns the playbook rules below. It cites them by id; the rule text lives only in `brand-amplification/PLAYBOOK.md`. Before the action in the Runs column (and after it where it says `post`) run the gate: `bun run "$(ls -dv ~/.claude/plugins/cache/xos/brand-amplification/*/rules/<gate> | tail -1)/handler.ts" '<json>'`. Exit 1 = BLOCK: do not act. Each run writes a receipt to `gate-receipts.jsonl`.
+
+| Rule | Gate | Runs |
+|---|---|---|
+| R14.7 | `flywheel-sync-gate` | post: every flywheel record and rule sync |
+| R15.8 | `follow-loop-gate` | post: the 7-day follow-back sweep |
+| R15.9 | `follow-loop-gate` | post: the Monday report |
+<!-- playbook-gates:end -->

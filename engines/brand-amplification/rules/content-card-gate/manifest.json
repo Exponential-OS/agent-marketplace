@@ -1,0 +1,16 @@
+{
+  "name": "content-card-gate",
+  "slug": "content-card-gate",
+  "version": "1.0.0",
+  "status": "active",
+  "created": "2026-12-28",
+  "type": "gate",
+  "canonical": "handler.ts",
+  "playbook_rules": ["R5.4","R5.5","R5.6","R5.9","R12.4","R12.5"],
+  "description": "One hybrid card carrying the full post text (carousel only for long articles, summary first, max 11 pages), correct size per platform, click path, and a visual-review receipt.",
+  "enforcement": { "how": "handler.ts", "runtime": "bun", "kit": "lib/gate-kit.ts", "receipts": "$CLAUDE_PLUGIN_DATA/gate-receipts.jsonl", "no_python_harness": true },
+  "exit_codes": { "0": "PASS", "1": "BLOCK" },
+  "fail_closed": true,
+  "wired_into": "run by the owning skills (see the playbook coverage matrix) before the action; not a PreToolUse hook.",
+  "origin": "Anand, 2026-12-28: each playbook rule is encoded by a skill with a code gate so it cannot be violated."
+}

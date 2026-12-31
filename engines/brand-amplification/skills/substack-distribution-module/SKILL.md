@@ -13,7 +13,7 @@ triggers:
 
 ## Purpose
 
-Substack is the "Honey Pot" — the ultimate conversion destination and source of truth for long-form content. Because publishing to Substack emails the subscriber list, this module strictly enforces the **Irreversible-Action Invariant**.
+For a user whose canonical home is their own site (Anand: thewhyman.com, playbook R1.1/R1.2), Substack is a distribution channel, not the canon or the CTA target. Otherwise Substack is the "Honey Pot" — the conversion destination and source of truth for long-form content. Because publishing to Substack emails the subscriber list, this module strictly enforces the **Irreversible-Action Invariant**.
 
 ## Pre-Publish Gate (MANDATORY — runs before any publish action)
 
@@ -64,3 +64,21 @@ Four gates (in order):
 
 ### 3. Record Execution
 Update the campaign tracker. Note if the hub is `🔒 LOCKED` to prevent accidental republishes.
+
+<!-- playbook-gates:begin -->
+## Playbook gates (generated from the playbook coverage matrix; do not edit by hand)
+
+This skill owns the playbook rules below. It cites them by id; the rule text lives only in `brand-amplification/PLAYBOOK.md`. Before the action in the Runs column (and after it where it says `post`) run the gate: `bun run "$(ls -dv ~/.claude/plugins/cache/xos/brand-amplification/*/rules/<gate> | tail -1)/handler.ts" '<json>'`. Exit 1 = BLOCK: do not act. Each run writes a receipt to `gate-receipts.jsonl`.
+
+| Rule | Gate | Runs |
+|---|---|---|
+| R1.2 | `canon-credential-gate` | pre: any CTA or Substack item |
+| R2.2 | `jury-approval-gate` | pre: any Substack Notes post |
+| R4.3 | `surface-format-gate` | pre: any Substack long-form item |
+| R12.9 | `card-typography-gate` | pre: attaching any card; the type spec must equal the platform's fixed spec |
+| R12.10 | `card-typography-gate` | pre: attaching any card |
+| R12.11 | `card-typography-gate` | pre: attaching any card; reports PROVISIONAL items as pending, never blocks |
+| R13.1 | `article-shape-gate` | pre: publishing any article |
+| R13.3 | `article-shape-gate` | pre: publishing an article; post: weekly sweep |
+| R14.8 | `action-scope-gate` | pre: any publish, resend or direct outreach |
+<!-- playbook-gates:end -->
