@@ -1,6 +1,10 @@
 <!-- product-vs-solution: example -->
 # Changelog
 
+## [0.72.2] - 2026-12-30 - R14.10: reject metrics and comments collected from the wrong platform
+
+- A dry run found that the LinkedIn-only route returned LinkedIn metrics for X, Substack, Threads, Instagram and Facebook. Both collection loops now skip linkedin-community for every platform except LinkedIn, require the collector to declare the platform actually read, and reject records whose platform or post URL differs from the requested one. Comment collection now uses the tools of the route being tried. Learning treats posts without URLs as distinct when their hooks differ.
+
 ## [0.72.1] - 2026-12-30 - R15: LinkedIn engager follow loop retired (LinkedIn Premium automated follow); X loop unchanged
 
 Anand 2026-12-30 retired the LinkedIn engager loop (invite 2nd-degree contacts, follow 3rd-degree and beyond) in favor of LinkedIn Premium automated follow.
